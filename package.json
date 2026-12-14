@@ -1,0 +1,47 @@
+{
+  "name": "@hugolpz/lingua-records",
+  "version": "0.1.0",
+  "description": "Parse, build and enrich Lingua Libre recording filenames and their structured data from Wikimedia Commons and Wikidata.",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src/"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "format": "prettier --write src/ test/",
+    "prepublishOnly": "npm test"
+  },
+  "keywords": [
+    "lingua-libre",
+    "lingualibre",
+    "wikimedia-commons",
+    "wikidata",
+    "structured-data",
+    "pronunciation",
+    "audio"
+  ],
+  "author": "Hugo Lopez (https://github.com/hugolpz)",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hugolpz/lingua-records.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hugolpz/lingua-records/issues"
+  },
+  "homepage": "https://github.com/hugolpz/lingua-records#readme",
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "prettier": "^3.4.2",
+    "vitest": "^4.0.16"
+  }
+}
