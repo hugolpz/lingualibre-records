@@ -43,8 +43,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24   # needs npm >= 11.15.0 for stage publish
+          node-version: 24
           registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest   # stage publish needs npm >= 11.15.0
       - run: npm ci
       - run: npm test
       - run: npm stage publish
