@@ -1,0 +1,58 @@
+# Publishing `@hugolpz/lingua-records`
+
+- npm: https://www.npmjs.com/package/@hugolpz/lingua-records
+- GitHub: https://github.com/hugolpz/lingua-records
+- Released: `0.1.0` (by hand). Next: `0.2.0`.
+
+## Versions
+
+`npm version patch|minor|major` bumps `package.json`, commits and tags (`v0.2.0`). Needs a clean working tree. From `0.1.0`: patch → `0.1.1`, minor → `0.2.0`, major → `1.0.0`. A published version can never be reused.
+
+## Manual release
+
+Node/npm come from nvm: run `source ~/.nvm/nvm.sh` first (never `apt install npm`).
+
+```bash
+npm publish --dry-run      # check files and version
+npm version minor
+npm publish                # runs tests first
+git push --follow-tags
+```
+
+npm requires 2FA to publish. On Linux, register the passkey with your phone ("Use a phone or tablet" QR code in Chrome) or a password manager. A new version can take a few minutes to appear.
+
+## Automated release (to set up)
+
+Uses npm trusted publishing: no secret to store.
+
+1. npmjs.com → package → Settings → Trusted Publisher → GitHub Actions: user `hugolpz`, repo `lingua-records`, workflow `release.yml`.
+2. Add `.github/workflows/release.yml`:
+
+```yaml
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write   # GitHub Release
+  id-token: write   # npm trusted publishing
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24   # needs npm >= 11.5.1
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm test
+      - run: npm publish
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+```
+
+3. Once it works: npmjs.com → package → Settings → Publishing access → disallow tokens.
+
+Then a release is `npm version minor && git push --follow-tags`.
