@@ -45,7 +45,7 @@ propertiesToFilename(
 | Function | Returns |
 | --- | --- |
 | `getFileInfo(filename)` | `Promise<{ filename, mediaId, uploader, uploadDate, uploadDateFormatted }>` from the Commons API |
-| `filenameToProperties(filename, uploader, date?)` | Properties parsed from a Lingua Libre filename. Pass the uploader so names with spaces split correctly. |
+| `filenameToProperties(filename, uploader, date?)` | Properties parsed from a Lingua Libre filename. Pass the uploader so names with spaces split correctly. A `.webm` sign language video gets `P1163: 'video/webm'` and `P31: 'Q34508'` (video recording); a `.wav` gets `audio/wav` and `Q108167708`. |
 | `propertiesToFilename(properties, languagesByQids)` | A Lingua Libre filename. `languagesByQids` maps a QID to `{ iso639_3?, iso639_1? }`; an unknown language becomes `mis`. |
 | `urlFileSDC(filename)` | The Commons `wbgetentities` URL for the file |
 | `fetchFileSDC(url)` | `Promise<entity \| null>` |

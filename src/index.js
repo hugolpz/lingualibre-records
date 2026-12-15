@@ -1,6 +1,8 @@
 /* DESCRIPTION: Utils to get structured data from Lingua Libre recordings on Wikimedia Commons.
 /* SOURCE : https://github.com/hugolpz/lingua-records/blob/main/src/index.js
+/* *************************************************************** */
 /* Extracted from lingualibre.org/src/js/lingualibre-data.js (2026.05.18)
+/* See also : WikiTools/lingua-libre/front-end/src/utils/**.js
 /* *************************************************************** */
 
 /* *************************************************************** */
@@ -33,9 +35,10 @@ let filenameToProperties = function (filename, uploader, date = '') {
     langIso = filename.match(/LL-Q\d+[_\s]*\((\w+)\)/)[1],
     authorsAndWord = filename
       .replace(/File:LL-(Q\d+)[_\s]*\(\w+\)/g, '')
-      .replace('.wav', '')
+      .replace(/\.(wav|webm)$/, '')
       .split(uploader),
-    media_type = filename.match(/.wav$/) ? 'audio/wav' : ' video/webm'
+    // Sign language recordings are .webm videos, the others .wav audio
+    media_type = /\.webm$/.test(filename) ? 'video/webm' : 'audio/wav'
 
   const speaker =
       authorsAndWord[1] === '-'
@@ -45,13 +48,12 @@ let filenameToProperties = function (filename, uploader, date = '') {
       authorsAndWord[1][0] === ')'
         ? authorsAndWord[1].replace(/^\)-/, '')
         : authorsAndWord[1].replace(/^-/, ''),
-    qualifier = filename.includes(').wav')
-      ? filename.match(/\((.+)\).wav/)[1].replace(/^.+\(/, '')
-      : null
+    qualifierMatch = filename.match(/\((.+)\)\.(wav|webm)$/),
+    qualifier = qualifierMatch ? qualifierMatch[1].replace(/^.+\(/, '') : null
 
   // Map language code to Wikidata QID (this is a sample mapping, extend as needed)
   return {
-    P31: 'Q108167708', // instance of : pronunciation Q108167708
+    P31: media_type === 'video/webm' ? 'Q34508' : 'Q108167708', // instance of : video recording Q34508, pronunciation audio Q108167708
     P407: langQid, // language of work
     P9533: word, // transcription
     iso639_3: langIso, // iso639-3 code, to qualify the language if P9533

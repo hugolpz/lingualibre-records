@@ -118,6 +118,39 @@ describe('filenameToProperties', () => {
     expect(props['P9533']).toContain('geger')
     expect(props['qualifier']).toBe('bird')
   })
+
+  it('marks a .wav file as pronunciation audio', () => {
+    const props = filenameToProperties('File:LL-Q150 (fra)-Yug-Elena Poniatowska.wav', 'Yug')
+    expect(props['P1163']).toBe('audio/wav')
+    expect(props['P31']).toBe('Q108167708')
+  })
+
+  it('parses a sign language .webm file as pronunciation video', () => {
+    const props = filenameToProperties('File:LL-Q33302 (fsl)-Yug-bonjour.webm', 'Yug')
+    expect(props['P407']).toBe('Q33302')
+    expect(props['iso639_3']).toBe('fsl')
+    expect(props['P9533']).toBe('bonjour')
+    expect(props['P10894']).toBe('Yug')
+    expect(props['P1163']).toBe('video/webm')
+    expect(props['P31']).toBe('Q34508')
+    expect(props['qualifier']).toBeNull()
+  })
+
+  it('parses a .webm file with a speaker and a qualifier', () => {
+    const props = filenameToProperties(
+      'File:LL-Q33302 (fsl)-Merlin (Yug)-avocat (fruit).webm',
+      'Yug',
+    )
+    expect(props['P10894']).toBe('Merlin')
+    expect(props['P9533']).toBe('avocat (fruit)')
+    expect(props['qualifier']).toBe('fruit')
+  })
+
+  it('round-trips a .webm file through propertiesToFilename', () => {
+    const filename = 'LL-Q33302_(fsl)-Merlin_(Yug)-bonjour.webm'
+    const props = filenameToProperties(`File:${filename}`, 'Yug')
+    expect(propertiesToFilename(props, { Q33302: { iso639_3: 'fsl' } })).toBe(filename)
+  })
 })
 
 // ---------------------------------------------------------------------------
