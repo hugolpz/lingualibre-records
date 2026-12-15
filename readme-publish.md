@@ -23,9 +23,9 @@ npm requires 2FA to publish. On Linux, register the passkey with your phone ("Us
 
 ## Automated release (to set up)
 
-Uses npm trusted publishing: no secret to store.
+Uses npm trusted publishing (no secret to store) in **stage** mode: CI uploads to a staging area, you approve with 2FA.
 
-1. npmjs.com → package → Settings → Trusted Publisher → GitHub Actions: user `hugolpz`, repo `lingua-records`, workflow `release.yml`.
+1. npmjs.com → package → Settings → Trusted Publisher → GitHub Actions: user `hugolpz`, repo `lingua-records`, workflow `release.yml`, allowed action `npm stage publish`. Done on 2026-12-15, but a connection expires if unused for 2 days after creation: delete and re-create it just before the first automated release.
 2. Add `.github/workflows/release.yml`:
 
 ```yaml
@@ -43,16 +43,20 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24   # needs npm >= 11.5.1
+          node-version: 24   # needs npm >= 11.15.0 for stage publish
           registry-url: https://registry.npmjs.org
       - run: npm ci
       - run: npm test
-      - run: npm publish
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+      - run: npm stage publish
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes --draft
         env:
           GH_TOKEN: ${{ github.token }}
 ```
 
 3. Once it works: npmjs.com → package → Settings → Publishing access → disallow tokens.
 
-Then a release is `npm version minor && git push --follow-tags`.
+Release steps:
+
+1. `npm version minor && git push --follow-tags`
+2. npmjs.com → package → Staged Packages → Approve (2FA). The version is now live.
+3. GitHub → Releases → publish the draft.
