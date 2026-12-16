@@ -1,5 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { filenameToProperties, propertiesToFilename, getFileInfo } from '../src/index.js'
+import {
+  filenameToProperties,
+  propertiesToFilename,
+  getFileInfo,
+  urlFileSDC,
+  fetchEntityLabel,
+  streamOAuthContributions,
+  streamUserContributions,
+  streamRecentChanges,
+  takeFromStream,
+} from '../src/index.js'
 
 // ---------------------------------------------------------------------------
 // Sample filenames (test data only)
@@ -234,6 +244,8 @@ describe('getFileInfo', () => {
 
   it('returns structured info for a valid API response', async () => {
     fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
       json: async () => ({
         query: {
           pages: [
@@ -251,6 +263,8 @@ describe('getFileInfo', () => {
 
   it('does not double-prepend "File:" prefix', async () => {
     fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
       json: async () => ({
         query: {
           pages: [{ pageid: 1, imageinfo: [{ user: 'X', timestamp: '2020-01-01T00:00:00Z' }] }],
@@ -259,5 +273,192 @@ describe('getFileInfo', () => {
     })
     const info = await getFileInfo('File:LL-Q150 (fra)-Yug-bonjour.wav')
     expect(info.filename).toBe('File:LL-Q150 (fra)-Yug-bonjour.wav')
+  })
+
+  it('throws a clear error for a missing file', async () => {
+    fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ query: { pages: [{ title: 'File:Nope.wav', missing: true }] } }),
+    })
+    await expect(getFileInfo('Nope.wav')).rejects.toThrow('File not found on Commons')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Wikimedia API requests  (fetch is mocked)
+// ---------------------------------------------------------------------------
+
+describe('Wikimedia API requests', () => {
+  const okResponse = (data) => ({ ok: true, status: 200, json: async () => data })
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn())
+  })
+
+  it('identifies the client with Api-User-Agent', async () => {
+    fetch.mockResolvedValue(okResponse({ entities: {} }))
+    await fetchEntityLabel('Q150', 'fr')
+    const { headers } = fetch.mock.calls[0][1]
+    expect(headers['Api-User-Agent']).toMatch(/^lingua-records /)
+  })
+
+  it('encodes the file title in the SDC URL', () => {
+    const url = new URL(urlFileSDC('File:LL-Q150 (fra)-Yug-salt & pepper.wav'))
+    expect(url.searchParams.get('titles')).toBe('File:LL-Q150_(fra)-Yug-salt_&_pepper.wav')
+    expect(url.searchParams.get('origin')).toBe('*')
+  })
+
+  it('retries after HTTP 429, waiting for Retry-After', async () => {
+    fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'retry-after': '0' }),
+      })
+      .mockResolvedValueOnce(
+        okResponse({ entities: { Q150: { labels: { fr: { value: 'français' } } } } }),
+      )
+    expect(await fetchEntityLabel('Q150', 'fr')).toBe('français')
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('falls back to the QID on an API error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetch.mockResolvedValue(okResponse({ error: { code: 'no-such-entity', info: 'Not found' } }))
+    expect(await fetchEntityLabel('Q0', 'fr')).toBe('Q0')
+  })
+})
+
+describe('log event streams', () => {
+  // Fake logevents API: each tag owns some events; pages of `lelimit` items follow `lecontinue`
+  const events = {
+    'OAuth CID: 1': [
+      { logid: 9, timestamp: '2026-12-16T10:00:09Z' },
+      { logid: 5, timestamp: '2026-12-16T10:00:05Z' },
+      { logid: 2, timestamp: '2026-12-16T10:00:02Z' },
+    ],
+    'OAuth CID: 2': [
+      { logid: 8, timestamp: '2026-12-16T10:00:08Z' },
+      { logid: 3, timestamp: '2026-12-16T10:00:03Z' },
+    ],
+    all: [{ logid: 7, timestamp: '2026-12-16T10:00:07Z' }],
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url) => {
+        const params = new URL(url).searchParams
+        const list = (events[params.get('letag')] || events.all).map((e) => ({
+          ...e,
+          title: `File:${e.logid}.wav`,
+          type: 'upload',
+          action: 'upload',
+          user: params.get('leuser') || 'Someone',
+        }))
+        const start = Number(params.get('lecontinue') || 0)
+        const size = params.get('lelimit') === 'max' ? 500 : Number(params.get('lelimit'))
+        const page = list.slice(start, start + size)
+        const more = start + size < list.length
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            query: { logevents: page },
+            ...(more ? { continue: { lecontinue: String(start + size), continue: '-||' } } : {}),
+          }),
+        }
+      }),
+    )
+  })
+
+  it('merges several OAuth tags newest first across pages', async () => {
+    const items = await takeFromStream(
+      streamOAuthContributions({ oauths: 'OAuth+CID%3A+1|OAuth+CID%3A+2', limit: 2, total: 'all' }),
+    )
+    expect(items.map((i) => i.logid)).toEqual([9, 8, 5, 3, 2])
+    expect(items[0]).toEqual({
+      logid: 9,
+      title: 'File:9.wav',
+      type: 'upload',
+      action: 'upload',
+      user: 'Someone',
+      timestamp: '2026-12-16T10:00:09Z',
+    })
+  })
+
+  it('accepts bare consumer ids and stops after `count` items', async () => {
+    const items = await takeFromStream(streamOAuthContributions({ oauths: [1, 2] }), 2)
+    expect(items.map((i) => i.logid)).toEqual([9, 8])
+  })
+
+  it('makes a single request by default (total = limit)', async () => {
+    const items = await takeFromStream(streamRecentChanges({ limit: 1 }))
+    expect(items).toHaveLength(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops after `total` items and asks only for what is left', async () => {
+    const items = await takeFromStream(
+      streamOAuthContributions({ oauths: [1], limit: 2, total: 3 }),
+    )
+    expect(items.map((i) => i.logid)).toEqual([9, 5, 2])
+    const lelimits = fetch.mock.calls.map(([url]) => new URL(url).searchParams.get('lelimit'))
+    expect(lelimits).toEqual(['2', '1'])
+  })
+
+  it('sends the requests of several tags one at a time', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const mocked = fetch.getMockImplementation()
+    fetch.mockImplementation(async (...args) => {
+      maxInFlight = Math.max(maxInFlight, ++inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      inFlight--
+      return mocked(...args)
+    })
+    await takeFromStream(streamOAuthContributions({ oauths: [1, 2], limit: 1, total: 'all' }))
+    expect(maxInFlight).toBe(1)
+  })
+
+  it('caps the merge of several tags at `total`', async () => {
+    const items = await takeFromStream(
+      streamOAuthContributions({ oauths: [1, 2], limit: 1, total: 3 }),
+    )
+    expect(items.map((i) => i.logid)).toEqual([9, 8, 5])
+    // tag 1: 2 requests (9, 5). tag 2: 2 requests (8, then 3, needed to know 5 is newer).
+    // Nothing is fetched after the 3rd item.
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('builds the request from the defaults', async () => {
+    await takeFromStream(streamUserContributions(), 1)
+    const params = new URL(fetch.mock.calls[0][0]).searchParams
+    expect(new URL(fetch.mock.calls[0][0]).host).toBe('commons.wikimedia.org')
+    expect(params.get('leuser')).toBe('yug')
+    expect(params.get('letype')).toBe('upload')
+    expect(params.get('lelimit')).toBe('500')
+    expect(params.get('ledir')).toBe('older')
+  })
+
+  it('maps wiki names, "max" and type "all"', async () => {
+    await takeFromStream(streamRecentChanges({ wiki: 'fr.wiktionary', limit: 'max', type: 'all' }))
+    const url = new URL(fetch.mock.calls[0][0])
+    expect(url.host).toBe('fr.wiktionary.org')
+    expect(url.searchParams.get('lelimit')).toBe('500')
+    expect(url.searchParams.has('letype')).toBe(false)
+  })
+
+  it('caps limit at 500, the API maximum for anonymous requests', async () => {
+    await takeFromStream(streamRecentChanges({ limit: 1000 }))
+    expect(new URL(fetch.mock.calls[0][0]).searchParams.get('lelimit')).toBe('500')
+  })
+
+  it('rejects an invalid limit or total', async () => {
+    await expect(takeFromStream(streamRecentChanges({ limit: 'lots' }))).rejects.toThrow(
+      'Invalid limit',
+    )
+    await expect(takeFromStream(streamRecentChanges({ total: 0 }))).rejects.toThrow('Invalid total')
   })
 })

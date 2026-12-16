@@ -1,23 +1,89 @@
-/* DESCRIPTION: Utils to get structured data from Lingua Libre recordings on Wikimedia Commons.
-/* SOURCE : https://github.com/hugolpz/lingua-records/blob/main/src/index.js
+/**
+ * @file Utilities for Lingua Libre recordings on Wikimedia Commons: parse and build
+ * recording filenames, read their structured data, and stream upload logs.
+ *
+ * Source: https://github.com/hugolpz/lingua-records/blob/main/src/index.js
+ * Extracted from lingualibre.org/src/js/lingualibre-data.js (2026.05.18).
+ * See also: WikiTools/lingua-libre/front-end/src/utils/
+ */
+
 /* *************************************************************** */
-/* Extracted from lingualibre.org/src/js/lingualibre-data.js (2026.05.18)
-/* See also : WikiTools/lingua-libre/front-end/src/utils/**.js
-/* *************************************************************** */
+/* 0. Wikimedia API requests ************************************* */
+// Etiquette: https://www.mediawiki.org/wiki/API:Etiquette
+
+const COMMONS_API = 'https://commons.wikimedia.org/w/api.php'
+const WIKIDATA_API = 'https://www.wikidata.org/w/api.php'
+
+// Wikimedia asks every client to identify itself:
+// https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+const USER_AGENT = 'lingua-records (https://github.com/hugolpz/lingua-records)'
+
+// Browsers do not let scripts set User-Agent, so Wikimedia also reads Api-User-Agent,
+// which its CORS rules allow. User-Agent is only set outside browsers: a browser that
+// accepted it would fail the CORS check, as Wikimedia does not allow that header.
+const IS_SERVER = typeof process !== 'undefined' && Boolean(process.versions?.node)
+const REQUEST_HEADERS = IS_SERVER
+  ? { 'Api-User-Agent': USER_AGENT, 'User-Agent': USER_AGENT }
+  : { 'Api-User-Agent': USER_AGENT }
+
+// Builds an API URL. `origin=*` makes an anonymous cross-origin (CORS) request.
+function apiUrl(endpoint, params) {
+  return `${endpoint}?${new URLSearchParams({ format: 'json', origin: '*', ...params })}`
+}
+
+// GETs an API URL and returns its JSON. On HTTP 429 or 503 (rate limited or busy) it
+// waits as long as Retry-After says (else 5, 10, then 20 s) and tries again.
+// API errors come with HTTP 200 in `data.error`: they are thrown too.
+async function fetchJson(url, retries = 3) {
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(url, { headers: REQUEST_HEADERS })
+    if ((response.status === 429 || response.status === 503) && attempt < retries) {
+      const retryAfter = response.headers?.get('retry-after')
+      const seconds =
+        retryAfter !== null && retryAfter !== undefined && !Number.isNaN(Number(retryAfter))
+          ? Number(retryAfter)
+          : 5 * 2 ** attempt
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+      continue
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`)
+    const data = await response.json()
+    if (data.error) throw new Error(`API error ${data.error.code}: ${data.error.info}`)
+    return data
+  }
+}
 
 /* *************************************************************** */
 /* 1. Fetch core file information from Commons API *************** */
+
+/**
+ * Fetches who uploaded a file and when, from the Commons API.
+ * For a file uploaded again, this is the latest version's uploader and date.
+ *
+ * @param {string} filename File name, with or without the `File:` prefix.
+ * @returns {Promise<{ filename: string, mediaId: string, uploader: string, uploadDate: string, uploadDateFormatted: string }>}
+ * @throws {Error} When the file does not exist on Commons or the request fails.
+ */
 async function getFileInfo(filename) {
   const title = filename.startsWith('File:') ? filename : `File:${filename}`
-  const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&prop=contributors|imageinfo|pageprops&titles=${encodeURIComponent(title)}&iiprop=user|size|mime|timestamp|metadata&formatversion=2&format=json&origin=*`
-
-  const response = await fetch(apiUrl)
-  const data = await response.json()
-  const imageInfo = data.query.pages[0].imageinfo[0]
+  const data = await fetchJson(
+    apiUrl(COMMONS_API, {
+      action: 'query',
+      prop: 'imageinfo',
+      iiprop: 'user|timestamp',
+      titles: title,
+      formatversion: '2',
+    }),
+  )
+  const page = data.query?.pages?.[0]
+  if (!page || page.missing || !page.imageinfo?.length) {
+    throw new Error(`File not found on Commons: ${title}`)
+  }
+  const imageInfo = page.imageinfo[0]
 
   return {
     filename: title,
-    mediaId: 'M' + data.query.pages[0].pageid,
+    mediaId: 'M' + page.pageid,
     uploader: imageInfo.user,
     uploadDate: imageInfo.timestamp,
     uploadDateFormatted: new Date(imageInfo.timestamp).toISOString().split('T')[0],
@@ -26,11 +92,21 @@ async function getFileInfo(filename) {
 
 /* *************************************************************** */
 /* 2. Use filename for properties ******************************** */
-let filenameToProperties = function (filename, uploader, date = '') {
-  // Extract language code from filename
-  // Example filename: "File:LL-Q150 (fra)-Merlin (Yug)-yellow_potato.wav"
-  // Handle both spaces and underscores: "LL-Q150 (fra)" or "LL-Q150_(fra)"
-  // Regex test : /LL-(Q\d+)\s*\(([^)]+)\)-([^-]+)-(.+)\.\w+$/i
+
+/**
+ * Parses a Lingua Libre filename into Wikidata and Commons properties.
+ *
+ * @example
+ * filenameToProperties('File:LL-Q150 (fra)-Merlin (Yug)-yellow_potato.wav', 'Yug')
+ * // { P407: 'Q150', iso639_3: 'fra', P10894: 'Merlin', P10893: 'Yug', P9533: 'yellow_potato', ... }
+ *
+ * @param {string} filename A Lingua Libre filename, such as `File:LL-Q150 (fra)-Yug-bonjour.wav`.
+ * @param {string} uploader The uploader's username, so that names with spaces split correctly.
+ * @param {string} [date=''] Recording date, returned as `P10135`.
+ * @returns {{ P31: string, P407: string, P9533: string, iso639_3: string, P10893: string, P10894: string, P10135: string, P1163: string, qualifier: string|null }}
+ */
+function filenameToProperties(filename, uploader, date = '') {
+  // Handles both spaces and underscores: "LL-Q150 (fra)" or "LL-Q150_(fra)"
   const langQid = filename.match(/LL-(Q\d+)[_\s]*\(\w+\)/)[1],
     langIso = filename.match(/LL-Q\d+[_\s]*\((\w+)\)/)[1],
     authorsAndWord = filename
@@ -51,7 +127,6 @@ let filenameToProperties = function (filename, uploader, date = '') {
     qualifierMatch = filename.match(/\((.+)\)\.(wav|webm)$/),
     qualifier = qualifierMatch ? qualifierMatch[1].replace(/^.+\(/, '') : null
 
-  // Map language code to Wikidata QID (this is a sample mapping, extend as needed)
   return {
     P31: media_type === 'video/webm' ? 'Q34508' : 'Q108167708', // instance of : video recording Q34508, pronunciation audio Q108167708
     P407: langQid, // language of work
@@ -67,7 +142,16 @@ let filenameToProperties = function (filename, uploader, date = '') {
 
 /* *************************************************************** */
 /* 3. Use properties to filename ********************************* */
-let propertiesToFilename = function (properties, languagesByQids) {
+
+/**
+ * Builds a Lingua Libre filename from properties, the reverse of `filenameToProperties`.
+ *
+ * @param {{ P407: string, P9533: string, P10893: string, P10894: string, P1163: string, qualifier?: string|null }} properties
+ * @param {Object<string, { iso639_3?: string, iso639_1?: string }>} languagesByQids
+ *   Maps a language QID to its ISO codes. An unknown language becomes `mis`.
+ * @returns {string} A filename such as `LL-Q150_(fra)-Yug-bonjour.wav`, without `File:`.
+ */
+function propertiesToFilename(properties, languagesByQids) {
   // Get language ISO code from QID
   const langQid = properties.P407
   const language = languagesByQids[langQid]
@@ -93,36 +177,50 @@ let propertiesToFilename = function (properties, languagesByQids) {
   }
 
   // Construct the full filename
-  const filename = `LL-${langQid} (${langIso})${speakerPart}${wordPart}${extension}`.replace(
-    /\s+/g,
-    '_',
-  )
-
-  return filename
+  return `LL-${langQid} (${langIso})${speakerPart}${wordPart}${extension}`.replace(/\s+/g, '_')
 }
 
 /* *************************************************************** */
 /* 4. Fetch SDC data from Commons ******************************** */
+// Structured Data on Commons: https://www.mediawiki.org/wiki/Wikibase/API
 
-const urlFileSDC = function (filename) {
-  return `https://commons.wikimedia.org/w/api.php?action=wbgetentities&sites=commonswiki&titles=File:${filename.replace('File:', '').replace(/\s+/g, '_')}&format=json&origin=*`
+/**
+ * Builds the Commons API URL that returns a file's structured data (MediaInfo entity).
+ *
+ * @param {string} filename File name, with or without the `File:` prefix.
+ * @returns {string}
+ */
+function urlFileSDC(filename) {
+  const title = `File:${filename.replace('File:', '').replace(/\s+/g, '_')}`
+  return apiUrl(COMMONS_API, { action: 'wbgetentities', sites: 'commonswiki', titles: title })
 }
 
-const fetchFileSDC = function (url) {
-  console.log('Fetching URL:', url)
-  return fetch(url)
-    .then((response) => response.json())
-    .then((data) => {
-      const entityKey = Object.keys(data.entities)[0]
-      return data.entities[entityKey]
-    })
-    .catch((error) => {
-      console.error('Error fetching data:', error)
-      return null
-    })
+/**
+ * Fetches a file's MediaInfo entity from a `urlFileSDC` URL.
+ *
+ * @param {string} url
+ * @returns {Promise<object|null>} The entity, or `null` when the request fails.
+ *   A file that does not exist gives an entity with a `missing` key.
+ */
+async function fetchFileSDC(url) {
+  try {
+    const data = await fetchJson(url)
+    return Object.values(data.entities)[0] ?? null
+  } catch (error) {
+    console.error('lingua-records: could not fetch structured data:', error)
+    return null
+  }
 }
 
-const flattenSDC = function (entity) {
+/**
+ * Flattens a MediaInfo entity into `{ title, pageid, modified, Pxxx: value }`.
+ * Only the first statement of each property is read. When that statement has
+ * qualifiers, its value is replaced by `{ hash, Pyyy: qualifierValue }`.
+ *
+ * @param {object} entity A MediaInfo entity, as `fetchFileSDC` returns it.
+ * @returns {Object<string, *>}
+ */
+function flattenSDC(entity) {
   const claims = entity.statements || {}
   const result = {}
   if (entity.title) {
@@ -145,7 +243,6 @@ const flattenSDC = function (entity) {
     // Handle different datatypes
     if (snak.datavalue && snak.snaktype === 'value') {
       const value = snak.datavalue.value
-      console.log({ statement, value })
       if (snak.datavalue.type === 'wikibase-entityid') {
         result[prop] = value.id
       } else if (snak.datavalue.type === 'string') {
@@ -164,7 +261,6 @@ const flattenSDC = function (entity) {
     if (qualifiers) {
       result[prop] = { hash: snak.hash }
       for (const [qualifierPid, qualifierValues] of Object.entries(qualifiers)) {
-        console.log(`Processing qualifier ${qualifierPid} for property ${prop}:`, qualifierValues)
         if (!qualifierValues || !qualifierValues.length) continue
         const qualSnak = qualifierValues[0]
         if (qualSnak.snaktype !== 'value') continue
@@ -179,127 +275,318 @@ const flattenSDC = function (entity) {
       }
     }
   }
-  console.log('flattenSDC result:', result)
   return result
 }
 
 /* *************************************************************** */
 /* 5. Given qid and iso, get label ******************************* */
-const fetchEntityLabel = function (qid, iso) {
-  const url = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qid}&props=labels&languages=${iso}&format=json&origin=*`
-  return fetch(url)
-    .then((response) => response.json())
-    .then((data) => {
-      if (data.entities?.[qid]?.labels?.[iso]) {
-        console.log(`Label for ${qid} in ${iso}:`, data.entities[qid].labels[iso].value)
-        return data.entities[qid].labels[iso].value
-      } else {
-        return qid // fallback to qid if no label found
-      }
-    })
-    .catch((error) => {
-      console.error('Error fetching label:', error)
-      return qid // fallback to qid on error
-    })
+
+/**
+ * Fetches a Wikidata entity's label in one language.
+ *
+ * @param {string} qid Such as `Q150`.
+ * @param {string} iso Language code of the label, such as `fr`.
+ * @returns {Promise<string>} The label, or the QID when there is none or the request fails.
+ */
+async function fetchEntityLabel(qid, iso) {
+  try {
+    const data = await fetchJson(
+      apiUrl(WIKIDATA_API, { action: 'wbgetentities', ids: qid, props: 'labels', languages: iso }),
+    )
+    return data.entities?.[qid]?.labels?.[iso]?.value ?? qid
+  } catch (error) {
+    console.error(`lingua-records: could not fetch the label of ${qid}:`, error)
+    return qid
+  }
 }
 
 /* *************************************************************** */
 /* 6. Build Recording Metadata Object **************************** */
 
-const enhanceRecordingMetadata = async function (item, currentLanguageIso, languagesByQids) {
+/**
+ * Builds a display-ready object for a recording, from its filename, its uploader
+ * and, when the file has structured data, its language labels.
+ *
+ * @param {{ title: string, timestamp?: string }} item The file title and its date.
+ * @param {string} currentLanguageIso Interface language, for the `language.ui` label.
+ * @param {Object<string, { iso639_1?: string, iso639_3?: string, nativeLabel?: string, label?: string }>} [languagesByQids={}]
+ *   Known languages; their labels save a Wikidata request.
+ * @returns {Promise<{ title: string, speaker: string, recordist: string, audioUrl: string, timestamp: string, language: { qid: string, iso: string, autonym: string, ui: string } }>}
+ * @throws {Error} When the file does not exist on Commons.
+ */
+async function enhanceRecordingMetadata(item, currentLanguageIso, languagesByQids = {}) {
   const title = item.title
 
-  // Extract uploader
-  const uploaderStr = await getFileInfo(title).then((data) => data.uploader)
-
-  // Using uploaderStr to securely split filename
-  const fromFilenameProps = filenameToProperties(title, uploaderStr)
-  let { P407, iso639_3, P9533, P10893, P10894 } = fromFilenameProps
+  // The uploader's name tells where the speaker ends and the word begins in the filename
+  const { uploader } = await getFileInfo(title)
+  const { P407: langQid, iso639_3, P9533, P10893, P10894 } = filenameToProperties(title, uploader)
+  let P407 = langQid
   let languageLabelAutonym = ''
   let languageLabelUI = ''
 
-  console.log('Initial values from filename:', { title, P407, iso639_3, P9533, P10893, P10894 })
-
-  // Use SDC data
-  try {
-    const url = urlFileSDC(title)
-    console.log('Fetching SDC data from:', url)
-    const entity = await fetchFileSDC(url)
-
-    if (entity && entity.statements) {
-      const sdcData = flattenSDC(entity)
-      console.log('SDC data for', title, ':', JSON.stringify(sdcData, null, 2))
-      /*
-      if (sdcData.P9533 && sdcData.P9533.text) {
-        P9533 = sdcData.P9533.text
-        console.log('Found P9533 from SDC:', P9533)
-      }
-      if (sdcData.P9533 && sdcData.P9533.language) {
-        iso639_1 = sdcData.P9533.language
-        console.log('Found iso639_1 from SDC:', iso639_1)
-      }
-      if (sdcData.P10893 && sdcData.P10893.P4174) {
-        P10894 = sdcData.P10893.P4174
-        console.log('Found speaker from SDC:', P10894)
-      }
-      if (sdcData.P10894 && sdcData.P10894.P2093) {
-        P10893 = sdcData.P10894.P2093
-        console.log('Found recordist from SDC:', P10893)
-      } else {
-        P10893 = P10894
-      }
-*/
-      // Language property and derivatives
-      P407 = P407 || 'Q1860' // fallback to english
-      let nativeIso = languagesByQids[P407]?.iso639_1 || languagesByQids[P407]?.iso639_3 || 'en'
-      console.log('Found language QID from SDC:', sdcData, P407)
-
-      try {
-        console.log(`Fetching autonym for ${P407} in UI selected language ${nativeIso}`)
-        languageLabelAutonym =
-          languagesByQids[P407]?.nativeLabel || (await fetchEntityLabel(P407, nativeIso))
-
-        console.log(`Fetching UI label for ${P407} in ${currentLanguageIso}`)
-        languageLabelUI =
-          languagesByQids[P407]?.label || (await fetchEntityLabel(P407, currentLanguageIso || 'en'))
-
-        console.log('Fetched language labels:', {
-          autonym: languageLabelAutonym,
-          ui: languageLabelUI,
-        })
-      } catch (e) {
-        console.warn('Could not fetch language labels for', P407, e)
-      }
-    } else {
-      console.warn('No valid entity or statements found for', title)
-    }
-  } catch (error) {
-    console.error('Error processing SDC data for', title, ':', error)
+  // Language labels are only looked up for files that have structured data
+  const entity = await fetchFileSDC(urlFileSDC(title))
+  if (entity?.statements) {
+    P407 = P407 || 'Q1860' // fall back to English
+    const language = languagesByQids?.[P407]
+    const nativeIso = language?.iso639_1 || language?.iso639_3 || 'en'
+    languageLabelAutonym = language?.nativeLabel || (await fetchEntityLabel(P407, nativeIso))
+    languageLabelUI = language?.label || (await fetchEntityLabel(P407, currentLanguageIso || 'en'))
   }
 
-  if (!languageLabelAutonym) languageLabelAutonym = iso639_3
-  if (!languageLabelUI) languageLabelUI = iso639_3
-  if (!P10893) P10893 = P10894
-
-  const result = {
+  return {
     title: P9533 || title,
     speaker: P10894 || '',
-    recordist: P10893 || '',
+    recordist: P10893 || P10894 || '',
     audioUrl: `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(title)}`,
     timestamp: item.timestamp || 'n/a',
     language: {
       qid: P407 || '',
       iso: iso639_3 || '',
-      autonym: languageLabelAutonym || 'no autonym',
-      ui: languageLabelUI || 'no ui-label',
+      autonym: languageLabelAutonym || iso639_3 || 'no autonym',
+      ui: languageLabelUI || iso639_3 || 'no ui-label',
     },
   }
-
-  console.log('Final recording data:', result)
-  return result
 }
 
-// Export functions
+/* *************************************************************** */
+/* 7. Stream log events (uploads...), most recent first ********** */
+// Uses list=logevents: log actions (uploads, moves, deletions...), not plain page edits.
+// https://www.mediawiki.org/wiki/API:Logevents
+
+/**
+ * A log event, as the stream functions yield it.
+ *
+ * @typedef {object} LogEvent
+ * @property {number} logid
+ * @property {string} [title] Page title, such as `File:LL-Q150 (fra)-Yug-bonjour.wav`.
+ *   Missing when an administrator hid it.
+ * @property {string} type Log type, such as `upload`.
+ * @property {string} action Log action, such as `upload` or `overwrite`.
+ * @property {string} [user] Missing when an administrator hid it.
+ * @property {string} timestamp ISO 8601 date, such as `2026-12-16T19:26:22Z`.
+ */
+
+/**
+ * Options shared by the stream functions.
+ *
+ * @typedef {object} StreamOptions
+ * @property {number|string} [limit='500'] Items per API request: a positive integer or
+ *   `'max'`. Anonymous requests get at most 500, so higher values become 500.
+ * @property {number|'all'} [total] Items in all: a positive integer, or `'all'` for the
+ *   whole log. Defaults to `limit`, so a single request.
+ * @property {string} [type='uploads'] A log type such as `'move'` or `'delete'`, or `'all'`.
+ * @property {string} [wiki='commons'] `'commons'`, a `lang.project` name such as
+ *   `'fr.wiktionary'` (`.org` is added), or a host name such as `'www.wikidata.org'`.
+ */
+
+/** Lingua Libre's OAuth consumers, as the change tags Wikimedia gives their actions. */
+const LINGUALIBRE_OAUTHS = 'OAuth+CID%3A+14580|OAuth+CID%3A+14996|OAuth+CID%3A+15019'
+
+const WIKI_HOSTS = {
+  commons: 'commons.wikimedia.org',
+}
+
+// The API gives anonymous clients at most 500 items per request. This package never
+// logs in, and browsers send no cookies with origin=* requests.
+const API_MAX_LIMIT = 500
+
+// 'commons' → commons.wikimedia.org, 'fr.wiktionary' → fr.wiktionary.org, hosts pass through
+function wikiToApiUrl(wiki = 'commons') {
+  const host = WIKI_HOSTS[wiki] || (/\.org$/.test(wiki) ? wiki : `${wiki}.org`)
+  return `https://${host}/w/api.php`
+}
+
+// Items per request: 'max', 20 or '20' → 500, 20, 20. Values above 500 become 500.
+function normalizeLimit(limit = '500') {
+  if (limit === 'max') return API_MAX_LIMIT
+  const n = Number(limit)
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`Invalid limit "${limit}": use "max" or a positive integer`)
+  }
+  return Math.min(n, API_MAX_LIMIT)
+}
+
+// Items in all: none → one request's worth (`limit`); 'all' or Infinity → the whole log
+function normalizeTotal(total, limit) {
+  if (total === undefined || total === null) return limit
+  if (total === 'all' || total === Infinity) return Infinity
+  const n = Number(total)
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`Invalid total "${total}": use "all" or a positive integer`)
+  }
+  return n
+}
+
+// 'uploads' → 'upload' (the log type); 'all' → no type filter
+function normalizeLogType(type = 'uploads') {
+  if (!type || type === 'all') return null
+  return type === 'uploads' ? 'upload' : type
+}
+
+// 'OAuth+CID%3A+14580|OAuth CID: 14996', [15019] → ['OAuth CID: 14580', 'OAuth CID: 14996', 'OAuth CID: 15019']
+function normalizeOAuthTags(oauths = LINGUALIBRE_OAUTHS) {
+  const list = Array.isArray(oauths) ? oauths : String(oauths).split('|')
+  return list
+    .map((tag) => decodeURIComponent(String(tag).replace(/\+/g, ' ')).trim())
+    .filter(Boolean)
+    .map((tag) => (/^\d+$/.test(tag) ? `OAuth CID: ${tag}` : tag))
+}
+
+/**
+ * Streams log events, newest first, with an optional tag or user filter.
+ * Pages follow the API's `continue` values until `total` items are read or the log ends.
+ *
+ * @param {StreamOptions & { tag?: string|null, user?: string|null }} [options]
+ *   `tag`: a change tag such as `'OAuth CID: 15019'`. `user`: a username.
+ * @returns {AsyncGenerator<LogEvent>}
+ * @throws {Error} On an invalid option, an HTTP error or an API error.
+ */
+async function* streamLogEvents({
+  wiki = 'commons',
+  type = 'uploads',
+  limit = '500',
+  total,
+  tag = null,
+  user = null,
+} = {}) {
+  const pageSize = normalizeLimit(limit)
+  let remaining = normalizeTotal(total, pageSize)
+  const params = {
+    action: 'query',
+    list: 'logevents',
+    leprop: 'ids|title|type|user|timestamp',
+    ledir: 'older',
+    formatversion: '2',
+  }
+  const logType = normalizeLogType(type)
+  if (logType) params.letype = logType
+  if (tag) params.letag = tag
+  if (user) params.leuser = user
+
+  const endpoint = wikiToApiUrl(wiki)
+  // The API returns `continue` while there is more: it is sent back unchanged.
+  let next = {}
+  while (next && remaining > 0) {
+    // Ask only for what is still needed: total 50 by 20 → 20, 20, 10
+    const lelimit = String(Math.min(pageSize, remaining))
+    const data = await fetchJson(apiUrl(endpoint, { ...params, lelimit, ...next }))
+
+    for (const event of data.query?.logevents || []) {
+      if (remaining <= 0) break
+      remaining--
+      yield {
+        logid: event.logid,
+        title: event.title,
+        type: event.type,
+        action: event.action,
+        user: event.user,
+        timestamp: event.timestamp,
+      }
+    }
+    next = data.continue || null
+  }
+}
+
+// Merges streams that are each sorted newest first into one stream sorted newest first,
+// stopping after `total` items. Streams are read one at a time: Wikimedia asks clients
+// to send requests in series, not in parallel.
+async function* mergeNewestFirst(streams, total = Infinity) {
+  try {
+    const heads = []
+    for (const stream of streams) heads.push(await stream.next())
+    for (let count = 0; count < total;) {
+      let newest = -1
+      heads.forEach((head, i) => {
+        if (head.done) return
+        const best = heads[newest]?.value
+        const { timestamp, logid } = head.value
+        if (
+          newest === -1 ||
+          timestamp > best.timestamp ||
+          (timestamp === best.timestamp && logid > best.logid)
+        ) {
+          newest = i
+        }
+      })
+      if (newest === -1) return
+      yield heads[newest].value
+      // Advance only if more items are wanted, to avoid fetching a page for nothing
+      if (++count < total) heads[newest] = await streams[newest].next()
+    }
+  } finally {
+    // Close the inner streams when the caller stops early
+    await Promise.all(streams.map((stream) => stream.return()))
+  }
+}
+
+/**
+ * Streams log events made through OAuth apps, newest first.
+ * The API filters on one tag per request, so each tag gets its own stream and the
+ * streams are merged. Each reads at most `total` items, all the merge can need.
+ *
+ * @param {StreamOptions & { oauths?: string|Array<string|number>, user?: string|null }} [options]
+ *   `oauths`: tags joined by `|`, URL-encoded or not, or an array of tags or consumer ids.
+ *   Defaults to `LINGUALIBRE_OAUTHS`. `user`: only this user's actions.
+ * @returns {AsyncGenerator<LogEvent>}
+ */
+function streamOAuthContributions({
+  oauths = LINGUALIBRE_OAUTHS,
+  limit = '500',
+  total,
+  type = 'uploads',
+  wiki = 'commons',
+  user = null,
+} = {}) {
+  const tags = normalizeOAuthTags(oauths)
+  const streams = tags.map((tag) => streamLogEvents({ wiki, type, limit, total, tag, user }))
+  return mergeNewestFirst(streams, normalizeTotal(total, normalizeLimit(limit)))
+}
+
+/**
+ * Streams one user's log events, newest first.
+ *
+ * @param {StreamOptions & { user?: string }} [options] `user` defaults to `'yug'`.
+ * @returns {AsyncGenerator<LogEvent>}
+ */
+function streamUserContributions({
+  user = 'yug',
+  limit = '500',
+  total,
+  type = 'uploads',
+  wiki = 'commons',
+} = {}) {
+  return streamLogEvents({ wiki, type, limit, total, user })
+}
+
+/**
+ * Streams everyone's log events on the wiki, newest first.
+ *
+ * @param {StreamOptions} [options]
+ * @returns {AsyncGenerator<LogEvent>}
+ */
+function streamRecentChanges({ limit = '500', total, type = 'uploads', wiki = 'commons' } = {}) {
+  return streamLogEvents({ wiki, type, limit, total })
+}
+
+/**
+ * Collects a stream's items into an array, then stops the stream.
+ *
+ * @template T
+ * @param {AsyncIterable<T>} stream
+ * @param {number} [count=Infinity] Stop after this many items.
+ * @returns {Promise<T[]>}
+ */
+async function takeFromStream(stream, count = Infinity) {
+  const items = []
+  if (count <= 0) return items
+  for await (const item of stream) {
+    items.push(item)
+    if (items.length >= count) break
+  }
+  return items
+}
+
 export {
   getFileInfo,
   filenameToProperties,
@@ -309,4 +596,10 @@ export {
   flattenSDC,
   fetchEntityLabel,
   enhanceRecordingMetadata,
+  LINGUALIBRE_OAUTHS,
+  streamLogEvents,
+  streamOAuthContributions,
+  streamUserContributions,
+  streamRecentChanges,
+  takeFromStream,
 }

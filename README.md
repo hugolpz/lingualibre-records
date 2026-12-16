@@ -44,14 +44,62 @@ propertiesToFilename(
 
 | Function | Returns |
 | --- | --- |
-| `getFileInfo(filename)` | `Promise<{ filename, mediaId, uploader, uploadDate, uploadDateFormatted }>` from the Commons API |
+| `getFileInfo(filename)` | `Promise<{ filename, mediaId, uploader, uploadDate, uploadDateFormatted }>` from the Commons API. For a file uploaded again, the latest version's uploader and date. Throws when the file does not exist. |
 | `filenameToProperties(filename, uploader, date?)` | Properties parsed from a Lingua Libre filename. Pass the uploader so names with spaces split correctly. A `.webm` sign language video gets `P1163: 'video/webm'` and `P31: 'Q34508'` (video recording); a `.wav` gets `audio/wav` and `Q108167708`. |
 | `propertiesToFilename(properties, languagesByQids)` | A Lingua Libre filename. `languagesByQids` maps a QID to `{ iso639_3?, iso639_1? }`; an unknown language becomes `mis`. |
 | `urlFileSDC(filename)` | The Commons `wbgetentities` URL for the file |
-| `fetchFileSDC(url)` | `Promise<entity \| null>` |
+| `fetchFileSDC(url)` | `Promise<entity \| null>`: `null` when the request fails |
 | `flattenSDC(entity)` | A flat `{ Pxxx: value }` object from the entity's statements |
 | `fetchEntityLabel(qid, iso)` | `Promise<string>`: the Wikidata label, or the QID if there is none |
 | `enhanceRecordingMetadata(item, currentLanguageIso, languagesByQids)` | `Promise<{ title, speaker, recordist, audioUrl, timestamp, language: { qid, iso, autonym, ui } }>` for an item `{ title, timestamp }` |
+
+### Streams of uploads and other log events
+
+These functions read Commons' log (`list=logevents`) from most recent to oldest. They return async generators that follow API continuation until they have `total` items. By default `total` equals `limit`, so a stream makes a single request. They cover log actions (uploads, moves, deletions…), not plain page edits.
+
+```js
+import {
+  streamOAuthContributions,
+  streamUserContributions,
+  takeFromStream,
+} from '@hugolpz/lingua-records'
+
+// The 500 newest uploads made through Lingua Libre (one request per OAuth consumer)
+for await (const item of streamOAuthContributions()) {
+  console.log(item) // { logid, title, type: 'upload', action: 'upload', user, timestamp }
+}
+
+// The 50 newest, by requests of 20, 20 and 10 items
+const last50 = await takeFromStream(streamOAuthContributions({ limit: 20, total: 50 }))
+
+// The whole log, until a date
+for await (const item of streamUserContributions({ total: 'all' })) {
+  if (item.timestamp < '2026-12-01') break
+}
+```
+
+| Function | Options and defaults |
+| --- | --- |
+| `streamOAuthContributions(options?)` | `oauths = LINGUALIBRE_OAUTHS` (`'OAuth+CID%3A+14580\|OAuth+CID%3A+14996\|OAuth+CID%3A+15019'`; also accepts an array or bare consumer ids), optional `user`. Each tag gets its own request stream, and the streams are merged newest first. |
+| `streamUserContributions(options?)` | `user = 'yug'` |
+| `streamRecentChanges(options?)` | Everyone's log events on the wiki |
+| `streamLogEvents(options?)` | The base function: `tag`, `user` |
+| `takeFromStream(stream, count?)` | `Promise<item[]>`: the stream's items, or its first `count` items, after which the stream is stopped |
+
+Shared options:
+
+- `limit = '500'`: items per API request, `'max'` or a positive integer. Anonymous requests get at most 500 items, so higher values become 500.
+- `total = limit`: items in all, a positive integer or `'all'` for the whole log. Each request asks only for what is still needed. With several OAuth consumers, `total` caps the merged stream.
+- `type = 'uploads'`: a log type such as `'move'` or `'delete'`, or `'all'`.
+- `wiki = 'commons'`: `'commons'`, a `lang.project` name such as `'fr.wiktionary'` (`.org` is added), or a host name such as `'www.wikidata.org'`.
+
+### Requests to Wikimedia
+
+The functions follow the [API etiquette](https://www.mediawiki.org/wiki/API:Etiquette):
+
+- Every request identifies the package in an `Api-User-Agent` header, as the [User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy) asks. In Node.js it also sets `User-Agent`; browsers do not let scripts set it.
+- Requests are anonymous (`origin=*`) and sent one at a time, never in parallel.
+- On HTTP 429 or 503, a request waits as long as `Retry-After` says and retries up to 3 times.
 
 ## Develop
 
