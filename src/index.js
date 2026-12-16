@@ -569,6 +569,79 @@ function streamRecentChanges({ limit = '500', total, type = 'uploads', wiki = 'c
   return streamLogEvents({ wiki, type, limit, total })
 }
 
+/* *************************************************************** */
+/* 8. Stream a user's current recordings, most recent first ******* */
+// Uses list=allimages: current file names, deleted files left out.
+// https://www.mediawiki.org/wiki/API:Allimages
+
+/** Matches a Lingua Libre recording's file title, such as `File:LL-Q150 (fra)-Yug-bonjour.wav`. */
+const LINGUALIBRE_FILENAME = /^File:LL-Q\d+.*\.(wav|ogg|webm)$/i
+
+/**
+ * A file, as `streamUserRecordings` yields it.
+ *
+ * @typedef {object} Recording
+ * @property {string} title Current file title, such as `File:LL-Q150 (fra)-Yug-bonjour.wav`.
+ * @property {string} user Uploader of the file's latest version.
+ * @property {string} timestamp ISO 8601 date of the latest version, such as `2026-12-16T19:26:22Z`.
+ */
+
+/**
+ * Streams a user's Lingua Libre recordings, newest first, under their current names.
+ * Needs no category and no OAuth consumer id: it reads all the files the user uploaded
+ * and keeps those whose title matches `LINGUALIBRE_FILENAME`.
+ *
+ * The API cannot filter by user and by name prefix in the same request (`aiuser` needs
+ * `aisort=timestamp`, `aiprefix` needs `aisort=name`), so the title is checked here.
+ * A file belongs to whoever uploaded its latest version: a recording that another user
+ * uploaded again moves to that user.
+ *
+ * @param {object} [options]
+ * @param {string} [options.user='yug'] Username.
+ * @param {number|string} [options.limit='500'] Files per API request: a positive integer
+ *   or `'max'`. Every request uses this size, as other files are skipped.
+ * @param {number|'all'} [options.total] Recordings in all: a positive integer, or `'all'`.
+ *   Defaults to `limit`. A user with many other files may need several requests.
+ * @param {string} [options.wiki='commons'] As in `StreamOptions`.
+ * @returns {AsyncGenerator<Recording>}
+ * @throws {Error} On an invalid option, an HTTP error or an API error.
+ */
+async function* streamUserRecordings({
+  user = 'yug',
+  limit = '500',
+  total,
+  wiki = 'commons',
+} = {}) {
+  const pageSize = normalizeLimit(limit)
+  let remaining = normalizeTotal(total, pageSize)
+  const params = {
+    action: 'query',
+    list: 'allimages',
+    aiuser: user,
+    aisort: 'timestamp',
+    aidir: 'descending',
+    aiprop: 'timestamp|user',
+    // Not reduced to what is left: most of a page can be other files
+    ailimit: String(pageSize),
+    formatversion: '2',
+  }
+
+  const endpoint = wikiToApiUrl(wiki)
+  // The API returns `continue` while there is more: it is sent back unchanged.
+  let next = {}
+  while (next && remaining > 0) {
+    const data = await fetchJson(apiUrl(endpoint, { ...params, ...next }))
+
+    for (const file of data.query?.allimages || []) {
+      if (remaining <= 0) break
+      if (!LINGUALIBRE_FILENAME.test(file.title)) continue
+      remaining--
+      yield { title: file.title, user: file.user, timestamp: file.timestamp }
+    }
+    next = data.continue || null
+  }
+}
+
 /**
  * Collects a stream's items into an array, then stops the stream.
  *
@@ -601,5 +674,7 @@ export {
   streamOAuthContributions,
   streamUserContributions,
   streamRecentChanges,
+  LINGUALIBRE_FILENAME,
+  streamUserRecordings,
   takeFromStream,
 }

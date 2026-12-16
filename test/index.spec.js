@@ -8,6 +8,8 @@ import {
   streamOAuthContributions,
   streamUserContributions,
   streamRecentChanges,
+  streamUserRecordings,
+  LINGUALIBRE_FILENAME,
   takeFromStream,
 } from '../src/index.js'
 
@@ -460,5 +462,74 @@ describe('log event streams', () => {
       'Invalid limit',
     )
     await expect(takeFromStream(streamRecentChanges({ total: 0 }))).rejects.toThrow('Invalid total')
+  })
+})
+
+describe('streamUserRecordings', () => {
+  // Fake allimages API, newest first: recordings mixed with other files
+  const files = [
+    'File:LL-Q150 (fra)-Yug-bonjour.wav',
+    'File:Holiday photo.jpg',
+    'File:LL-Q1860 (eng)-Yug-hello.ogg',
+    'File:LL-Q150 (fra)-Yug-logo.png',
+    'File:LL-Q99628 (fsl)-Yug-merci.webm',
+    'File:LL-Q150 (fra)-Yug-merci.wav',
+  ].map((title, i) => ({ title, user: 'Yug', timestamp: `2026-12-16T10:00:${String(59 - i)}Z` }))
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url) => {
+        const params = new URL(url).searchParams
+        const start = Number(params.get('aicontinue') || 0)
+        const size = Number(params.get('ailimit'))
+        const more = start + size < files.length
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            query: { allimages: files.slice(start, start + size) },
+            ...(more ? { continue: { aicontinue: String(start + size), continue: '-||' } } : {}),
+          }),
+        }
+      }),
+    )
+  })
+
+  it('keeps only Lingua Libre recordings, across pages', async () => {
+    const items = await takeFromStream(streamUserRecordings({ limit: 2, total: 'all' }))
+    expect(items.map((i) => i.title)).toEqual([
+      'File:LL-Q150 (fra)-Yug-bonjour.wav',
+      'File:LL-Q1860 (eng)-Yug-hello.ogg',
+      'File:LL-Q99628 (fsl)-Yug-merci.webm',
+      'File:LL-Q150 (fra)-Yug-merci.wav',
+    ])
+    expect(items[0]).toEqual({
+      title: 'File:LL-Q150 (fra)-Yug-bonjour.wav',
+      user: 'Yug',
+      timestamp: '2026-12-16T10:00:59Z',
+    })
+  })
+
+  it('counts `total` in recordings and keeps the page size', async () => {
+    const items = await takeFromStream(streamUserRecordings({ limit: 2, total: 3 }))
+    expect(items).toHaveLength(3)
+    const ailimits = fetch.mock.calls.map(([url]) => new URL(url).searchParams.get('ailimit'))
+    expect(ailimits).toEqual(['2', '2', '2'])
+  })
+
+  it('asks for the user’s files, newest first', async () => {
+    await takeFromStream(streamUserRecordings({ user: 'Milhy98', limit: 1 }))
+    const params = new URL(fetch.mock.calls[0][0]).searchParams
+    expect(params.get('list')).toBe('allimages')
+    expect(params.get('aiuser')).toBe('Milhy98')
+    expect(params.get('aisort')).toBe('timestamp')
+    expect(params.get('aidir')).toBe('descending')
+  })
+
+  it('matches recording titles only', () => {
+    expect(LINGUALIBRE_FILENAME.test('File:LL-Q150 (fra)-Yug-bonjour.WAV')).toBe(true)
+    expect(LINGUALIBRE_FILENAME.test('File:LL-Q150 (fra)-Yug-bonjour.mp3')).toBe(false)
+    expect(LINGUALIBRE_FILENAME.test('File:LL-Lingua Libre logo.wav')).toBe(false)
   })
 })

@@ -93,6 +93,21 @@ Shared options:
 - `type = 'uploads'`: a log type such as `'move'` or `'delete'`, or `'all'`.
 - `wiki = 'commons'`: `'commons'`, a `lang.project` name such as `'fr.wiktionary'` (`.org` is added), or a host name such as `'www.wikidata.org'`.
 
+### A user's recordings
+
+`streamUserRecordings({ user, limit, total, wiki })` streams a user's Lingua Libre recordings, newest first, under their current names. It needs no category and no OAuth consumer id: it reads every file the user uploaded (`list=allimages`) and keeps the titles that match `LINGUALIBRE_FILENAME` (`File:LL-Q…` ending in `.wav`, `.ogg` or `.webm`). Deleted files are left out.
+
+```js
+import { streamUserRecordings, takeFromStream } from '@hugolpz/lingua-records'
+
+const recordings = await takeFromStream(streamUserRecordings({ user: 'Yug', total: 'all' }))
+// [{ title: 'File:LL-Q150 (fra)-Yug-bonjour.wav', user: 'Yug', timestamp: '2026-…' }, …]
+```
+
+- `limit` is the number of files per request, and `total` the number of recordings in all (default: `limit`). A user with many other files may need several requests to reach `total`.
+- A file belongs to whoever uploaded its latest version: if another user uploads a new version of a recording, it moves to that user.
+- Unlike the user's upload log (`streamUserContributions`), this gives current names and skips deleted files. Unlike the user's contributions (`list=usercontribs`), it does not count the redirects left by renaming someone else's files.
+
 ### Requests to Wikimedia
 
 The functions follow the [API etiquette](https://www.mediawiki.org/wiki/API:Etiquette):
