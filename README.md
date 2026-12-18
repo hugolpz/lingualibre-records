@@ -31,7 +31,13 @@ filenameToProperties('File:LL-Q12473479 (tes)-Hariati (Heni say)-buyut.wav', 'He
 //   P10135: '',         // recording date
 //   P1163: 'audio/wav', // media type
 //   qualifier: null,
+//   warnings: [],
 // }
+
+// Dump titles (no `File:`, `_` for spaces) and no uploader also work.
+// Problems are reported in `warnings` instead of throwing.
+filenameToProperties('LL-Q427614-Jiròni_B.-Vidais.wav')
+// { P407: 'Q427614', iso639_3: null, P10894: 'Jiròni B.', P10893: 'Jiròni B.', P9533: 'Vidais', warnings: ['no-iso'], ... }
 
 propertiesToFilename(
   { P407: 'Q150', P9533: 'bonjour', P10893: 'Yug', P10894: 'Yug', P1163: 'audio/wav' },
@@ -45,13 +51,25 @@ propertiesToFilename(
 | Function | Returns |
 | --- | --- |
 | `getFileInfo(filename)` | `Promise<{ filename, mediaId, uploader, uploadDate, uploadDateFormatted }>` from the Commons API. For a file uploaded again, the latest version's uploader and date. Throws when the file does not exist. |
-| `filenameToProperties(filename, uploader, date?)` | Properties parsed from a Lingua Libre filename. Pass the uploader so names with spaces split correctly. A `.webm` sign language video gets `P1163: 'video/webm'` and `P31: 'Q34508'` (video recording); a `.wav` gets `audio/wav` and `Q108167708`. |
-| `propertiesToFilename(properties, languagesByQids)` | A Lingua Libre filename. `languagesByQids` maps a QID to `{ iso639_3?, iso639_1? }`; an unknown language becomes `mis`. |
+| `filenameToProperties(filename, uploader?, date?)` | Properties parsed from a Lingua Libre filename, with or without `File:`, with spaces or `_`; strings come back with spaces. `null` for a title that is not a Lingua Libre recording. The uploader is optional: pass it when known, so a `-` inside a name or a word cannot move the speaker/word boundary. A `.webm` sign language video gets `P1163: 'video/webm'` and `P31: 'Q34508'` (video recording); a `.wav` or `.ogg` gets `audio/wav` or `audio/ogg` and `Q108167708`. `warnings` lists problems, see below. |
+| `propertiesToFilename(properties, languagesByQids)` | A Lingua Libre filename. `languagesByQids` maps a QID to `{ iso639_3?, iso639_1? }`; an unknown language takes `properties.iso639_3`, or else becomes `mis`. |
 | `urlFileSDC(filename)` | The Commons `wbgetentities` URL for the file |
 | `fetchFileSDC(url)` | `Promise<entity \| null>`: `null` when the request fails |
 | `flattenSDC(entity)` | A flat `{ Pxxx: value }` object from the entity's statements |
 | `fetchEntityLabel(qid, iso)` | `Promise<string>`: the Wikidata label, or the QID if there is none |
 | `enhanceRecordingMetadata(item, currentLanguageIso, languagesByQids)` | `Promise<{ title, speaker, recordist, audioUrl, timestamp, language: { qid, iso, autonym, ui } }>` for an item `{ title, timestamp }` |
+
+### Filename warnings
+
+`filenameToProperties` never throws on a Lingua Libre title. It lists what it had to guess or could not find:
+
+| Warning | Meaning |
+| --- | --- |
+| `no-iso` | No language code after the QID, as in early recordings (`LL-Q427614-Jiròni B.-Vidais.wav`). `iso639_3` is `null`. |
+| `ambiguous-split` | No uploader given (or not found in the title) and a `-` in a name or in the word makes the speaker/word boundary a guess. The first `-` is used. |
+| `uploader-mismatch` | The uploader given is not in the title, e.g. the file was uploaded again by someone else. Speaker and recordist come from the title. |
+| `no-word` | Nothing after the speaker. `P9533` is `''`. |
+| `unknown-extension` | Not `.wav`, `.ogg` or `.webm`. `P1163` is `null`. |
 
 ### Streams of uploads and other log events
 

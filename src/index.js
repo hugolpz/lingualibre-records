@@ -94,49 +94,142 @@ async function getFileInfo(filename) {
 /* 2. Use filename for properties ******************************** */
 
 /**
+ * Media type of a Lingua Libre file, by extension, as `LINGUALIBRE_FILENAME` accepts them.
+ * Recordings are .wav (older ones .ogg); sign language recordings are .webm videos.
+ */
+const MEDIA_TYPES = {
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  webm: 'video/webm',
+}
+
+/** File extension of a media type, the reverse of `MEDIA_TYPES`. */
+const EXTENSIONS = {
+  'audio/wav': '.wav',
+  'audio/ogg': '.ogg',
+  'video/webm': '.webm',
+}
+
+// "LL-<language QID>[ (<code>)]-<speaker and word>.<extension>", once `_` became spaces.
+// The code is missing from early recordings ("LL-Q427614-Jiròni B.-Vidais.wav") and can
+// follow the QID without a space ("LL-Q200(bkc)-...").
+const LL_TITLE = /^LL-(Q\d+) ?(?:\(([^()]+)\))?-(.+)\.([A-Za-z0-9]{2,5})$/
+
+/** MediaWiki form of a title or a username: `_` and repeated spaces become one space. */
+function normalizeName(name) {
+  return String(name ?? '')
+    .replace(/[_\s]+/g, ' ')
+    .trim()
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Splits "<speaker>-<word>" or "<speaker> (<recordist>)-<word>".
+ * The uploader, when given and found in the title, tells exactly where the speaker ends.
+ * Otherwise the structure decides, with an `ambiguous-split` warning when a `-` in a name
+ * or in the word could move the boundary.
+ */
+function splitSpeakerAndWord(rest, uploader) {
+  if (uploader) {
+    if (rest === uploader) {
+      return { speaker: uploader, recordist: uploader, word: '', warnings: ['no-word'] }
+    }
+    if (rest.startsWith(`${uploader}-`)) {
+      return {
+        speaker: uploader,
+        recordist: uploader,
+        word: rest.slice(uploader.length + 1),
+        warnings: [],
+      }
+    }
+    const withUploader = rest.match(new RegExp(`^(.+?) ?\\(${escapeRegExp(uploader)}\\)-(.*)$`))
+    if (withUploader) {
+      return { speaker: withUploader[1], recordist: uploader, word: withUploader[2], warnings: [] }
+    }
+  }
+
+  // The uploader is unknown, or did not record this file (it was uploaded again)
+  const parsed = splitByStructure(rest)
+  if (uploader) parsed.warnings.push('uploader-mismatch')
+  return parsed
+}
+
+function splitByStructure(rest) {
+  const withRecordist = rest.match(/^(.+?) ?\(([^()]+)\)-(.*)$/)
+  if (withRecordist) {
+    const [, speaker, recordist, word] = withRecordist
+    return { speaker, recordist, word, warnings: speaker.includes('-') ? ['ambiguous-split'] : [] }
+  }
+
+  const dash = rest.indexOf('-')
+  if (dash === -1) {
+    return { speaker: rest, recordist: rest, word: '', warnings: ['no-word'] }
+  }
+  const speaker = rest.slice(0, dash),
+    word = rest.slice(dash + 1)
+  return {
+    speaker,
+    recordist: speaker,
+    word,
+    warnings: word.includes('-') ? ['ambiguous-split'] : [],
+  }
+}
+
+/**
  * Parses a Lingua Libre filename into Wikidata and Commons properties.
  *
- * @example
- * filenameToProperties('File:LL-Q150 (fra)-Merlin (Yug)-yellow_potato.wav', 'Yug')
- * // { P407: 'Q150', iso639_3: 'fra', P10894: 'Merlin', P10893: 'Yug', P9533: 'yellow_potato', ... }
+ * Accepts titles as the API gives them (`File:`, spaces) and as dumps give them (no prefix,
+ * `_`); output strings always use spaces. Never throws on a Lingua Libre title: problems are
+ * listed in `warnings`:
+ * - `no-iso`: no language code after the QID, as in early recordings; `iso639_3` is `null`.
+ * - `ambiguous-split`: no uploader given (or not found) and a `-` makes the speaker/word
+ *   boundary a guess. The first `-` is used; pass the uploader to be sure.
+ * - `uploader-mismatch`: the uploader is not in the title (someone else uploaded it again);
+ *   speaker and recordist come from the title.
+ * - `no-word`: nothing after the speaker; `P9533` is `''`.
+ * - `unknown-extension`: an extension not in `MEDIA_TYPES`; `P1163` is `null`.
  *
- * @param {string} filename A Lingua Libre filename, such as `File:LL-Q150 (fra)-Yug-bonjour.wav`.
- * @param {string} uploader The uploader's username, so that names with spaces split correctly.
+ * @example
+ * filenameToProperties('File:LL-Q150 (fra)-Merlin (Yug)-yellow potato.wav', 'Yug')
+ * // { P407: 'Q150', iso639_3: 'fra', P10894: 'Merlin', P10893: 'Yug', P9533: 'yellow potato', warnings: [], ... }
+ * filenameToProperties('LL-Q427614-Jiròni_B.-Vidais.wav')
+ * // { P407: 'Q427614', iso639_3: null, P10894: 'Jiròni B.', P10893: 'Jiròni B.', P9533: 'Vidais', warnings: ['no-iso'], ... }
+ *
+ * @param {string} filename A Lingua Libre filename, such as `File:LL-Q150 (fra)-Yug-bonjour.wav`
+ *   or `LL-Q150_(fra)-Yug-bonjour.wav`.
+ * @param {string} [uploader] The recordist's username, when known. It removes the guess when a
+ *   name or the word contains `-`.
  * @param {string} [date=''] Recording date, returned as `P10135`.
- * @returns {{ P31: string, P407: string, P9533: string, iso639_3: string, P10893: string, P10894: string, P10135: string, P1163: string, qualifier: string|null }}
+ * @returns {{ P31: string, P407: string, P9533: string, iso639_3: string|null, P10893: string, P10894: string, P10135: string, P1163: string|null, qualifier: string|null, warnings: string[] }|null}
+ *   `null` when the title is not a Lingua Libre recording.
  */
 function filenameToProperties(filename, uploader, date = '') {
-  // Handles both spaces and underscores: "LL-Q150 (fra)" or "LL-Q150_(fra)"
-  const langQid = filename.match(/LL-(Q\d+)[_\s]*\(\w+\)/)[1],
-    langIso = filename.match(/LL-Q\d+[_\s]*\((\w+)\)/)[1],
-    authorsAndWord = filename
-      .replace(/File:LL-(Q\d+)[_\s]*\(\w+\)/g, '')
-      .replace(/\.(wav|webm)$/, '')
-      .split(uploader),
-    // Sign language recordings are .webm videos, the others .wav audio
-    media_type = /\.webm$/.test(filename) ? 'video/webm' : 'audio/wav'
+  const title = normalizeName(filename).replace(/^(File|Image):/i, '')
+  const match = title.match(LL_TITLE)
+  if (!match) return null
 
-  const speaker =
-      authorsAndWord[1] === '-'
-        ? uploader
-        : authorsAndWord[0].replace(/^-/, '').replace(/[_\s]\($/, '') || uploader,
-    word =
-      authorsAndWord[1][0] === ')'
-        ? authorsAndWord[1].replace(/^\)-/, '')
-        : authorsAndWord[1].replace(/^-/, ''),
-    qualifierMatch = filename.match(/\((.+)\)\.(wav|webm)$/),
-    qualifier = qualifierMatch ? qualifierMatch[1].replace(/^.+\(/, '') : null
+  const [, langQid, langIso, rest, extension] = match
+  const mediaType = MEDIA_TYPES[extension.toLowerCase()] ?? null
+  const { speaker, recordist, word, warnings } = splitSpeakerAndWord(rest, normalizeName(uploader))
+  if (!langIso) warnings.unshift('no-iso')
+  if (!mediaType) warnings.push('unknown-extension')
+
+  const qualifierMatch = word.match(/\(([^()]+)\)$/)
 
   return {
-    P31: media_type === 'video/webm' ? 'Q34508' : 'Q108167708', // instance of : video recording Q34508, pronunciation audio Q108167708
+    P31: mediaType === 'video/webm' ? 'Q34508' : 'Q108167708', // instance of : video recording Q34508, pronunciation audio Q108167708
     P407: langQid, // language of work
     P9533: word, // transcription
-    iso639_3: langIso, // iso639-3 code, to qualify the language if P9533
-    P10893: uploader, // recordist
+    iso639_3: langIso ?? null, // iso639-3 code, to qualify the language if P9533
+    P10893: recordist, // recordist
     P10894: speaker, // spoken by
     P10135: date, // recording date
-    P1163: media_type,
-    qualifier: qualifier,
+    P1163: mediaType,
+    qualifier: qualifierMatch ? qualifierMatch[1] : null,
+    warnings,
   }
 }
 
@@ -148,17 +241,18 @@ function filenameToProperties(filename, uploader, date = '') {
  *
  * @param {{ P407: string, P9533: string, P10893: string, P10894: string, P1163: string, qualifier?: string|null }} properties
  * @param {Object<string, { iso639_3?: string, iso639_1?: string }>} languagesByQids
- *   Maps a language QID to its ISO codes. An unknown language becomes `mis`.
+ *   Maps a language QID to its ISO codes. An unknown language takes `properties.iso639_3`,
+ *   or else becomes `mis`.
  * @returns {string} A filename such as `LL-Q150_(fra)-Yug-bonjour.wav`, without `File:`.
  */
 function propertiesToFilename(properties, languagesByQids) {
   // Get language ISO code from QID
   const langQid = properties.P407
   const language = languagesByQids[langQid]
-  const langIso = language?.iso639_3 || language?.iso639_1 || 'mis'
+  const langIso = language?.iso639_3 || language?.iso639_1 || properties.iso639_3 || 'mis'
 
   // Determine file extension based on media type
-  const extension = properties.P1163 === 'audio/wav' ? '.wav' : '.webm'
+  const extension = EXTENSIONS[properties.P1163] ?? '.webm'
 
   // Build the speaker part
   // If speaker is same as uploader, use just uploader name with dash
@@ -171,8 +265,9 @@ function propertiesToFilename(properties, languagesByQids) {
   }
 
   // Build the word part
+  // filenameToProperties keeps the qualifier in P9533: do not add it twice
   let wordPart = `-${properties.P9533}`
-  if (properties.qualifier) {
+  if (properties.qualifier && !wordPart.endsWith(`(${properties.qualifier})`)) {
     wordPart = wordPart + ` (${properties.qualifier})`
   }
 
@@ -319,7 +414,13 @@ async function enhanceRecordingMetadata(item, currentLanguageIso, languagesByQid
 
   // The uploader's name tells where the speaker ends and the word begins in the filename
   const { uploader } = await getFileInfo(title)
-  const { P407: langQid, iso639_3, P9533, P10893, P10894 } = filenameToProperties(title, uploader)
+  const {
+    P407: langQid,
+    iso639_3,
+    P9533,
+    P10893,
+    P10894,
+  } = filenameToProperties(title, uploader) ?? {}
   let P407 = langQid
   let languageLabelAutonym = ''
   let languageLabelUI = ''

@@ -2,7 +2,7 @@
 
 - npm: https://www.npmjs.com/package/@hugolpz/lingua-records
 - GitHub: https://github.com/hugolpz/lingua-records
-- Released: `0.1.0` (by hand). Next: `0.2.0`.
+- Released: `0.1.0`, `0.2.0`, `0.3.0` (by hand).
 
 ## Versions
 

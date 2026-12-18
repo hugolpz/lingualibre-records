@@ -166,6 +166,204 @@ describe('filenameToProperties', () => {
 })
 
 // ---------------------------------------------------------------------------
+// filenameToProperties — real Commons titles, as dumps and the API list them
+// ---------------------------------------------------------------------------
+
+// [title, uploader, expected]. Titles come without `File:` and with `_` in dumps,
+// with `File:` and spaces in the API. Output strings always use spaces.
+const realTitles = [
+  [
+    'LL-Q1307730_(quh)-Nicaela_Phuyu-Ana_kanki.wav',
+    undefined,
+    {
+      P407: 'Q1307730',
+      iso639_3: 'quh',
+      P10894: 'Nicaela Phuyu',
+      P10893: 'Nicaela Phuyu',
+      P9533: 'Ana kanki',
+      warnings: [],
+    },
+  ],
+  [
+    'LL-Q1307730_(quh)-Nicaela_Phuyu-Ana_kanki.wav',
+    'Nicaela Phuyu',
+    { P10894: 'Nicaela Phuyu', P10893: 'Nicaela Phuyu', P9533: 'Ana kanki', warnings: [] },
+  ],
+  [
+    'LL-Q1307730_(quh)-Nicaela_Phuyu-Ana_kanki.wav',
+    'Nicaela_Phuyu',
+    { P10894: 'Nicaela Phuyu', P10893: 'Nicaela Phuyu', P9533: 'Ana kanki', warnings: [] },
+  ],
+  [
+    'LL-Q188_(deu)-Amre-Marie_(MichaelSchoenitzer)-Aichach.wav',
+    'MichaelSchoenitzer',
+    { P10894: 'Amre-Marie', P10893: 'MichaelSchoenitzer', P9533: 'Aichach', warnings: [] },
+  ],
+  [
+    'LL-Q188_(deu)-Amre-Marie_(MichaelSchoenitzer)-Aichach.wav',
+    undefined,
+    {
+      P10894: 'Amre-Marie',
+      P10893: 'MichaelSchoenitzer',
+      P9533: 'Aichach',
+      warnings: ['ambiguous-split'],
+    },
+  ],
+  [
+    'LL-Q150_(fra)-Merlin_(Yug)-yellow_potato.wav',
+    undefined,
+    { P10894: 'Merlin', P10893: 'Yug', P9533: 'yellow potato', warnings: [] },
+  ],
+  [
+    'LL-Q150_(fra)-Lepticed7--ance.wav',
+    'Lepticed7',
+    { P10894: 'Lepticed7', P10893: 'Lepticed7', P9533: '-ance', warnings: [] },
+  ],
+  [
+    'LL-Q150_(fra)-Lepticed7--ance.wav',
+    undefined,
+    { P10894: 'Lepticed7', P10893: 'Lepticed7', P9533: '-ance', warnings: ['ambiguous-split'] },
+  ],
+  ['LL-Q150_(fra)-Lepticed7-+.wav', undefined, { P10894: 'Lepticed7', P9533: '+', warnings: [] }],
+  [
+    'LL-Q427614-Jiròni_B.-Chabanés.wav',
+    'Jiròni B.',
+    {
+      P407: 'Q427614',
+      iso639_3: null,
+      P10894: 'Jiròni B.',
+      P10893: 'Jiròni B.',
+      P9533: 'Chabanés',
+      warnings: ['no-iso'],
+    },
+  ],
+  [
+    "LL-Q427614-Jiròni_B.-'chabar.wav",
+    undefined,
+    { iso639_3: null, P10894: 'Jiròni B.', P9533: "'chabar", warnings: ['no-iso'] },
+  ],
+  [
+    'LL-Q100271134-Intobesa_(咽頭べさ)-ကလန္ဒက.wav',
+    '咽頭べさ',
+    {
+      P407: 'Q100271134',
+      iso639_3: null,
+      P10894: 'Intobesa',
+      P10893: '咽頭べさ',
+      P9533: 'ကလန္ဒက',
+      warnings: ['no-iso'],
+    },
+  ],
+  [
+    'LL-Q200(bkc)-Mndetatsin-bíde(deux).wav',
+    undefined,
+    {
+      P407: 'Q200',
+      iso639_3: 'bkc',
+      P10894: 'Mndetatsin',
+      P9533: 'bíde(deux)',
+      qualifier: 'deux',
+      warnings: [],
+    },
+  ],
+  [
+    'LL-Q117707514_(oci-test)-Univòc64-nueit.wav',
+    undefined,
+    { iso639_3: 'oci-test', P10894: 'Univòc64', P9533: 'nueit', warnings: [] },
+  ],
+  [
+    'LL-Q1321_(spa)-Rodelar-Benín.ogg',
+    'Rodelar',
+    { P9533: 'Benín', P1163: 'audio/ogg', P31: 'Q108167708', warnings: [] },
+  ],
+  [
+    'LL-Q7026_(cat)-19Tarrestnom65-De_fora_vindrà,_qui_de_casa_us_traurà.wav',
+    undefined,
+    { P10894: '19Tarrestnom65', P9533: 'De fora vindrà, qui de casa us traurà', warnings: [] },
+  ],
+  [
+    'File:LL-Q150 (fra)-Merlin (Lyokoï)-bonjour.wav',
+    'Yug', // uploaded again by another user: the filename wins
+    { P10894: 'Merlin', P10893: 'Lyokoï', P9533: 'bonjour', warnings: ['uploader-mismatch'] },
+  ],
+  [
+    'File:LL-Q150 (fra)-Yug-cimetière de Saint-Justin (a proximité du Château de Fondat).wav',
+    'Yug',
+    {
+      P10894: 'Yug',
+      P9533: 'cimetière de Saint-Justin (a proximité du Château de Fondat)',
+      qualifier: 'a proximité du Château de Fondat',
+      warnings: [],
+    },
+  ],
+  [
+    'File:LL-Q150 (fra)-Yug-cimetière de Saint-Justin (a proximité du Château de Fondat).wav',
+    undefined,
+    {
+      P10894: 'Yug',
+      P9533: 'cimetière de Saint-Justin (a proximité du Château de Fondat)',
+      warnings: ['ambiguous-split'],
+    },
+  ],
+  [
+    'LL-Q150_(fra)-Yug.wav',
+    'Yug',
+    { P10894: 'Yug', P10893: 'Yug', P9533: '', warnings: ['no-word'] },
+  ],
+  [
+    'LL-Q150_(fra)-Yug-bonjour.aiff',
+    'Yug',
+    { P9533: 'bonjour', P1163: null, warnings: ['unknown-extension'] },
+  ],
+]
+
+describe('filenameToProperties — real Commons titles', () => {
+  it.each(realTitles)('%s (uploader: %s)', (title, uploader, expected) => {
+    expect(filenameToProperties(title, uploader)).toMatchObject(expected)
+  })
+
+  it('returns null for a title that is not a Lingua Libre recording', () => {
+    expect(filenameToProperties('File:Some photo.jpg')).toBeNull()
+    expect(filenameToProperties('LL-Q150_(fra).wav')).toBeNull()
+    expect(filenameToProperties('')).toBeNull()
+    expect(filenameToProperties(undefined)).toBeNull()
+  })
+
+  it('never throws and always returns a warnings array', () => {
+    const titles = [
+      ...realTitles.map(([title]) => title),
+      ...sampleFilenames.map((s) => s.filename),
+    ]
+    for (const title of titles) {
+      const props = filenameToProperties(title)
+      expect(Array.isArray(props.warnings)).toBe(true)
+    }
+  })
+
+  it('gives the same result with or without `File:`, with `_` or spaces', () => {
+    const a = filenameToProperties(
+      'File:LL-Q188 (deu)-Amre-Marie (MichaelSchoenitzer)-Bad Griesbach im Rottal.wav',
+    )
+    const b = filenameToProperties(
+      'LL-Q188_(deu)-Amre-Marie_(MichaelSchoenitzer)-Bad_Griesbach_im_Rottal.wav',
+    )
+    expect(a).toEqual(b)
+  })
+
+  it('round-trips a title with a qualifier without doubling it', () => {
+    const title = 'LL-Q33302_(fsl)-Merlin_(Yug)-avocat_(fruit).webm'
+    const props = filenameToProperties(title, 'Yug')
+    expect(propertiesToFilename(props, { Q33302: { iso639_3: 'fsl' } })).toBe(title)
+  })
+
+  it('round-trips a dump title through propertiesToFilename', () => {
+    const title = 'LL-Q188_(deu)-Amre-Marie_(MichaelSchoenitzer)-Aichach.wav'
+    const props = filenameToProperties(title, 'MichaelSchoenitzer')
+    expect(propertiesToFilename(props, { Q188: { iso639_3: 'deu' } })).toBe(title)
+  })
+})
+
+// ---------------------------------------------------------------------------
 // propertiesToFilename
 // ---------------------------------------------------------------------------
 
@@ -232,6 +430,22 @@ describe('propertiesToFilename', () => {
       qualifier: null,
     }
     expect(propertiesToFilename(props, languagesByQids)).toMatch(/\.webm$/)
+  })
+
+  it('uses the extension of the media type, such as .ogg for audio/ogg', () => {
+    const props = {
+      P407: 'Q1860',
+      P9533: 'hello',
+      P10893: 'User',
+      P10894: 'User',
+      P1163: 'audio/ogg',
+    }
+    expect(propertiesToFilename(props, languagesByQids)).toMatch(/\.ogg$/)
+  })
+
+  it('falls back to the parsed iso639_3 when the QID is not in languagesByQids', () => {
+    const props = filenameToProperties('LL-Q117707514_(oci-test)-Univòc64-nueit.wav')
+    expect(propertiesToFilename(props, {})).toBe('LL-Q117707514_(oci-test)-Univòc64-nueit.wav')
   })
 })
 
