@@ -1,7 +1,5 @@
 # @hugolpz/lingualibre
 
-Formerly published as [`@hugolpz/lingua-records`](https://www.npmjs.com/package/@hugolpz/lingua-records) (0.1.0 to 0.3.0): same code, renamed from 0.4.0.
-
 Utilities for [Lingua Libre](https://lingualibre.org) audio recordings hosted on Wikimedia Commons:
 
 - parse a recording filename into Wikidata/Commons properties, and build a filename back from them,
