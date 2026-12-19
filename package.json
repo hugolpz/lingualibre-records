@@ -6,11 +6,13 @@
   "main": "./src/index.js",
   "exports": {
     ".": "./src/index.js",
+    "./data/languages-by-qids.json": "./data/languages-by-qids.json",
     "./package.json": "./package.json"
   },
   "sideEffects": false,
   "files": [
-    "src/"
+    "src/",
+    "data/"
   ],
   "scripts": {
     "test": "vitest run",

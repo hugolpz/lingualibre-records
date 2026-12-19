@@ -15,6 +15,7 @@ import {
   login,
   logout,
 } from '../src/index.js'
+import languagesByQids from '../data/languages-by-qids.json' with { type: 'json' }
 
 // ---------------------------------------------------------------------------
 // Sample filenames (test data only)
@@ -1032,5 +1033,25 @@ describe('login', () => {
 
   it('needs a username and a password', async () => {
     await expect(login({ username: USERNAME })).rejects.toThrow('needs a username and a password')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// data/languages-by-qids.json
+// ---------------------------------------------------------------------------
+
+describe('languages data', () => {
+  it('maps QIDs to labels and codes', () => {
+    expect(Object.keys(languagesByQids).length).toBeGreaterThan(10000)
+    expect(languagesByQids.Q150).toMatchObject({ value: 'Q150', label: 'French', iso639_3: 'fra' })
+    for (const [qid, language] of Object.entries(languagesByQids)) {
+      expect(language.value).toBe(qid)
+      expect(['spoken', 'signed']).toContain(language.type)
+    }
+  })
+
+  it('works as languagesByQids for propertiesToFilename', () => {
+    const properties = filenameToProperties('File:LL-Q150 (fra)-Yug-bonjour.wav', 'Yug')
+    expect(propertiesToFilename(properties, languagesByQids)).toBe('LL-Q150_(fra)-Yug-bonjour.wav')
   })
 })

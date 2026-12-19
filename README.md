@@ -181,6 +181,22 @@ await logout()
 - `login()` throws in a browser: never ship credentials to one.
 - `logout({ wiki })` makes requests anonymous again.
 
+## Languages data
+
+`data/languages-by-qids.json` maps 10,995 language QIDs to their label and codes, and fits the `languagesByQids` parameter of `propertiesToFilename` and `enhanceRecordingMetadata`.
+
+```js
+// Node.js 18.20+ / 20.10+, and bundlers such as Vite
+import languagesByQids from '@hugolpz/lingualibre/data/languages-by-qids.json' with { type: 'json' }
+
+languagesByQids.Q150
+// { value: 'Q150', label: 'French', type: 'spoken', iso639_1: 'fr', iso639_3: 'fra', lingualibreId: 'Q21' }
+```
+
+- Always: `value` (the QID), `label` (English), `type` (`'spoken'` or `'signed'`).
+- When known: `iso639_3` (7,934 languages), `iso639_1` (172), `lingualibreId` (the former Lingua Libre Wikibase item, 660), `nativeLabel` (3).
+- About 1.2 MB: import it only where it is needed.
+
 ## Develop
 
 ```bash
