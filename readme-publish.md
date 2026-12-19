@@ -1,7 +1,7 @@
 # Publishing `@hugolpz/lingualibre`
 
 - npm: https://www.npmjs.com/package/@hugolpz/lingualibre (formerly https://www.npmjs.com/package/@hugolpz/lingua-records)
-- GitHub: https://github.com/hugolpz/lingualibre-data
+- GitHub: https://github.com/hugolpz/lingualibre-records
 - Released: `0.1.0`, `0.2.0`, `0.3.0` as `@hugolpz/lingua-records`; `0.4.0` as `@hugolpz/lingualibre` (by hand).
 
 ## Versions
@@ -25,7 +25,7 @@ npm requires 2FA to publish. On Linux, register the passkey with your phone ("Us
 
 Uses npm trusted publishing (no secret to store) in **stage** mode: CI uploads to a staging area, you approve with 2FA.
 
-1. npmjs.com → package → Settings → Trusted Publisher → GitHub Actions: user `hugolpz`, repo `lingualibre-data`, workflow `release.yml`, allowed action `npm stage publish`. Done on 2026-12-15 for the old name `@hugolpz/lingua-records` only: set it up again on `@hugolpz/lingualibre`, just before the first automated release (a connection expires if unused for 2 days after creation).
+1. npmjs.com → package → Settings → Trusted Publisher → GitHub Actions: user `hugolpz`, repo `lingualibre-records`, workflow `release.yml`, allowed action `npm stage publish`. Done on 2026-12-15 for the old name `@hugolpz/lingua-records` only: set it up again on `@hugolpz/lingualibre`, just before the first automated release (a connection expires if unused for 2 days after creation).
 2. Add `.github/workflows/release.yml`:
 
 ```yaml
