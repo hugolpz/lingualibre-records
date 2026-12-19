@@ -26,17 +26,55 @@ const REQUEST_HEADERS = IS_SERVER
   ? { 'Api-User-Agent': USER_AGENT, 'User-Agent': USER_AGENT }
   : { 'Api-User-Agent': USER_AGENT }
 
-// Builds an API URL. `origin=*` makes an anonymous cross-origin (CORS) request.
+// Logged-in sessions, by API endpoint: { cookies, username, highLimits, credentials }.
+// Only `login()` adds one, and only in Node.js. Without one, requests are anonymous.
+const SESSIONS = new Map()
+
+// Builds an API URL. Anonymous: `origin=*` makes a cross-origin (CORS) request without
+// cookies. Logged in: no `origin`, and `assert=user` makes the API fail instead of
+// answering anonymously once the session has expired.
 function apiUrl(endpoint, params) {
-  return `${endpoint}?${new URLSearchParams({ format: 'json', origin: '*', ...params })}`
+  const base = SESSIONS.has(endpoint)
+    ? { format: 'json', assert: 'user' }
+    : { format: 'json', origin: '*' }
+  return `${endpoint}?${new URLSearchParams({ ...base, ...params })}`
 }
 
-// GETs an API URL and returns its JSON. On HTTP 429 or 503 (rate limited or busy) it
-// waits as long as Retry-After says (else 5, 10, then 20 s) and tries again.
+// Keeps the cookies a response sets, and drops those it deletes.
+function storeCookies(cookies, response) {
+  const headers = response.headers
+  const lines =
+    headers?.getSetCookie?.() ??
+    (headers?.get?.('set-cookie') || '').split(/,(?=\s*[^;,\s]+=)/).filter(Boolean)
+  for (const line of lines) {
+    const [pair] = line.split(';')
+    const eq = pair.indexOf('=')
+    if (eq < 1) continue
+    const name = pair.slice(0, eq).trim()
+    const value = pair.slice(eq + 1).trim()
+    const expired = /;\s*max-age=0/i.test(line) || /;\s*expires=[^;]*1970/i.test(line)
+    if (!value || value === 'deleted' || expired) cookies.delete(name)
+    else cookies.set(name, value)
+  }
+}
+
+// Sends an API request and returns its JSON. On HTTP 429 or 503 (rate limited or busy)
+// it waits as long as Retry-After says (else 5, 10, then 20 s) and tries again.
 // API errors come with HTTP 200 in `data.error`: they are thrown too.
-async function fetchJson(url, retries = 3) {
+// With a session (the endpoint's, or `options.session`), cookies are sent and kept; if
+// the session has expired, it logs in again once and repeats the request.
+async function fetchJson(url, { retries = 3, method = 'GET', body, session } = {}) {
+  const endpoint = url.split('?')[0]
+  let current = session ?? SESSIONS.get(endpoint)
+  let loggedInAgain = false
   for (let attempt = 0; ; attempt++) {
-    const response = await fetch(url, { headers: REQUEST_HEADERS })
+    const headers = { ...REQUEST_HEADERS }
+    if (current?.cookies.size) {
+      headers.Cookie = [...current.cookies].map(([name, value]) => `${name}=${value}`).join('; ')
+    }
+    if (body) headers['Content-Type'] = 'application/x-www-form-urlencoded'
+    const response = await fetch(url, body ? { method, headers, body } : { headers })
+    if (current) storeCookies(current.cookies, response)
     if ((response.status === 429 || response.status === 503) && attempt < retries) {
       const retryAfter = response.headers?.get('retry-after')
       const seconds =
@@ -48,8 +86,110 @@ async function fetchJson(url, retries = 3) {
     }
     if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`)
     const data = await response.json()
+    if (data.error?.code === 'assertuserfailed' && current?.credentials && !loggedInAgain) {
+      loggedInAgain = true
+      await login({ ...current.credentials, wiki: new URL(endpoint).host })
+      current = SESSIONS.get(endpoint)
+      continue
+    }
     if (data.error) throw new Error(`API error ${data.error.code}: ${data.error.info}`)
     return data
+  }
+}
+
+// An API URL without `origin`, for the login requests: they must set cookies.
+function sessionUrl(endpoint, params) {
+  return `${endpoint}?${new URLSearchParams({ format: 'json', formatversion: '2', ...params })}`
+}
+
+/**
+ * Logs in to a wiki, for server-side runs (Node.js) only. Later requests to that wiki
+ * send the session cookies, and `limit: 'max'` gives 5,000 items per request when the
+ * account has the `apihighlimits` right (bots; for a bot password, the "High-volume
+ * (bot) access" grant). If the session expires, the next request logs in again.
+ *
+ * Use a bot password (Special:BotPasswords) and read it from the environment: never
+ * write it in code, and never call this in a browser. The password stays in memory, to
+ * log in again; it is never logged or sent elsewhere.
+ *
+ * @example
+ * await login({ username: process.env.BOT_USERNAME, password: process.env.BOT_PASSWORD })
+ * // { wiki: 'commons.wikimedia.org', username: 'Example Bot', highLimits: true }
+ *
+ * @param {object} options
+ * @param {string} options.username Such as `Example Bot@lingua-records` (account@bot password name).
+ * @param {string} options.password The bot password.
+ * @param {string} [options.wiki='commons'] As in `StreamOptions`.
+ * @returns {Promise<{ wiki: string, username: string, highLimits: boolean }>}
+ * @throws {Error} In a browser, without a username or password, or when the login fails.
+ */
+async function login({ username, password, wiki = 'commons' } = {}) {
+  if (!IS_SERVER) {
+    throw new Error('login() runs in Node.js only: never put credentials in a browser')
+  }
+  if (!username || !password) throw new Error('login() needs a username and a password')
+  const endpoint = wikiToApiUrl(wiki)
+  const session = { cookies: new Map(), username: null, highLimits: false, credentials: null }
+
+  const tokens = await fetchJson(
+    sessionUrl(endpoint, { action: 'query', meta: 'tokens', type: 'login' }),
+    {
+      session,
+    },
+  )
+  const lgtoken = tokens.query?.tokens?.logintoken
+  if (!lgtoken) throw new Error(`Login failed on ${new URL(endpoint).host}: no login token`)
+  const body = new URLSearchParams({
+    action: 'login',
+    lgname: username,
+    lgpassword: password,
+    lgtoken,
+  })
+  const data = await fetchJson(sessionUrl(endpoint, {}), { method: 'POST', body, session })
+  if (data.login?.result !== 'Success') {
+    const reason = data.login?.reason?.text ?? data.login?.reason ?? data.login?.result
+    throw new Error(`Login failed for ${username} on ${new URL(endpoint).host}: ${reason}`)
+  }
+
+  const info = await fetchJson(
+    sessionUrl(endpoint, { action: 'query', meta: 'userinfo', uiprop: 'rights' }),
+    { session },
+  )
+  session.username = data.login.lgusername ?? info.query?.userinfo?.name ?? username
+  session.highLimits = Boolean(info.query?.userinfo?.rights?.includes('apihighlimits'))
+  session.credentials = { username, password }
+  SESSIONS.set(endpoint, session)
+  return {
+    wiki: new URL(endpoint).host,
+    username: session.username,
+    highLimits: session.highLimits,
+  }
+}
+
+/**
+ * Logs out of a wiki: requests to it are anonymous again. The session is forgotten even
+ * if the API logout request fails.
+ *
+ * @param {object} [options]
+ * @param {string} [options.wiki='commons'] As in `StreamOptions`.
+ * @returns {Promise<void>}
+ */
+async function logout({ wiki = 'commons' } = {}) {
+  const endpoint = wikiToApiUrl(wiki)
+  const session = SESSIONS.get(endpoint)
+  if (!session) return
+  SESSIONS.delete(endpoint)
+  try {
+    const tokens = await fetchJson(sessionUrl(endpoint, { action: 'query', meta: 'tokens' }), {
+      session,
+    })
+    const token = tokens.query?.tokens?.csrftoken
+    if (token) {
+      const body = new URLSearchParams({ action: 'logout', token })
+      await fetchJson(sessionUrl(endpoint, {}), { method: 'POST', body, session })
+    }
+  } catch {
+    // The session is forgotten here; the wiki expires it on its own
   }
 }
 
@@ -473,7 +613,8 @@ async function enhanceRecordingMetadata(item, currentLanguageIso, languagesByQid
  *
  * @typedef {object} StreamOptions
  * @property {number|string} [limit='max'] Items per API request: a positive integer or
- *   `'max'`. Anonymous requests get at most 500, so higher values become 500.
+ *   `'max'`. Anonymous requests get at most 500, so higher values become 500; after
+ *   `login()` with an account that has `apihighlimits`, at most 5,000.
  * @property {number|'all'} [total] Items in all: a positive integer, or `'all'` for the
  *   whole log. Defaults to `limit`, so a single request.
  * @property {string} [type='uploads'] A log type such as `'move'` or `'delete'`, or `'all'`.
@@ -488,9 +629,10 @@ const WIKI_HOSTS = {
   commons: 'commons.wikimedia.org',
 }
 
-// The API gives anonymous clients at most 500 items per request. This package never
-// logs in, and browsers send no cookies with origin=* requests.
+// Items per request the API allows: 500 anonymously, 5,000 to an account with the
+// `apihighlimits` right, once logged in with `login()`.
 const API_MAX_LIMIT = 500
+const API_HIGH_LIMIT = 5000
 
 // 'commons' → commons.wikimedia.org, 'fr.wiktionary' → fr.wiktionary.org, hosts pass through
 function wikiToApiUrl(wiki = 'commons') {
@@ -498,14 +640,16 @@ function wikiToApiUrl(wiki = 'commons') {
   return `https://${host}/w/api.php`
 }
 
-// Items per request: 'max', 20 or '20' → 500, 20, 20. Values above 500 become 500.
-function normalizeLimit(limit = 'max') {
-  if (limit === 'max') return API_MAX_LIMIT
+// Items per request: 'max', 20 or '20' → 500, 20, 20. Values above 500 become 500, or
+// above 5,000 when the endpoint's session has `apihighlimits`.
+function normalizeLimit(limit = 'max', endpoint = COMMONS_API) {
+  const max = SESSIONS.get(endpoint)?.highLimits ? API_HIGH_LIMIT : API_MAX_LIMIT
+  if (limit === 'max') return max
   const n = Number(limit)
   if (!Number.isInteger(n) || n < 1) {
     throw new Error(`Invalid limit "${limit}": use "max" or a positive integer`)
   }
-  return Math.min(n, API_MAX_LIMIT)
+  return Math.min(n, max)
 }
 
 // Items in all: none → one request's worth (`limit`); 'all' or Infinity → the whole log
@@ -551,7 +695,8 @@ async function* streamLogEvents({
   tag = null,
   user = null,
 } = {}) {
-  const pageSize = normalizeLimit(limit)
+  const endpoint = wikiToApiUrl(wiki)
+  const pageSize = normalizeLimit(limit, endpoint)
   let remaining = normalizeTotal(total, pageSize)
   const params = {
     action: 'query',
@@ -565,7 +710,6 @@ async function* streamLogEvents({
   if (tag) params.letag = tag
   if (user) params.leuser = user
 
-  const endpoint = wikiToApiUrl(wiki)
   // The API returns `continue` while there is more: it is sent back unchanged.
   let next = {}
   while (next && remaining > 0) {
@@ -641,7 +785,7 @@ function streamOAuthContributions({
 } = {}) {
   const tags = normalizeOAuthTags(oauths)
   const streams = tags.map((tag) => streamLogEvents({ wiki, type, limit, total, tag, user }))
-  return mergeNewestFirst(streams, normalizeTotal(total, normalizeLimit(limit)))
+  return mergeNewestFirst(streams, normalizeTotal(total, normalizeLimit(limit, wikiToApiUrl(wiki))))
 }
 
 /**
@@ -713,7 +857,8 @@ async function* streamUserRecordings({
   total,
   wiki = 'commons',
 } = {}) {
-  const pageSize = normalizeLimit(limit)
+  const endpoint = wikiToApiUrl(wiki)
+  const pageSize = normalizeLimit(limit, endpoint)
   let remaining = normalizeTotal(total, pageSize)
   const params = {
     action: 'query',
@@ -727,7 +872,6 @@ async function* streamUserRecordings({
     formatversion: '2',
   }
 
-  const endpoint = wikiToApiUrl(wiki)
   // The API returns `continue` while there is more: it is sent back unchanged.
   let next = {}
   while (next && remaining > 0) {
@@ -823,7 +967,8 @@ async function* streamCategoryRecordings({
   const names = Array.isArray(categories) ? categories : String(categories ?? '').split('|')
   const titles = names.map(normalizeCategory)
   if (!titles.length) throw new Error('No category given')
-  const pageSize = normalizeLimit(limit)
+  const endpoint = wikiToApiUrl(wiki)
+  const pageSize = normalizeLimit(limit, endpoint)
   let remaining = normalizeTotal(total, pageSize)
   const params = {
     action: 'query',
@@ -839,7 +984,6 @@ async function* streamCategoryRecordings({
   }
   if (since !== undefined && since !== null) params.gcmend = normalizeSince(since)
 
-  const endpoint = wikiToApiUrl(wiki)
   const seen = new Set()
   for (const gcmtitle of titles) {
     // The API returns `continue` while there is more: it is sent back unchanged.
@@ -904,6 +1048,8 @@ export {
   flattenSDC,
   fetchEntityLabel,
   enhanceRecordingMetadata,
+  login,
+  logout,
   LINGUALIBRE_OAUTHS,
   streamLogEvents,
   streamOAuthContributions,

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   filenameToProperties,
   propertiesToFilename,
@@ -12,6 +12,8 @@ import {
   streamCategoryRecordings,
   LINGUALIBRE_FILENAME,
   takeFromStream,
+  login,
+  logout,
 } from '../src/index.js'
 
 // ---------------------------------------------------------------------------
@@ -912,5 +914,123 @@ describe('streamCategoryRecordings', () => {
       takeFromStream(streamCategoryRecordings({ categories: 'X', since: 'last month' })),
     ).rejects.toThrow(/since/)
     expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// login / logout  (fetch is mocked; fake credentials only)
+// ---------------------------------------------------------------------------
+
+describe('login', () => {
+  const USERNAME = 'Example Bot@test'
+  const PASSWORD = 'fake-password-0123'
+  let rights, loginResult, expireOnce
+
+  const respond = (data, cookies = []) => {
+    const headers = new Headers()
+    for (const cookie of cookies) headers.append('set-cookie', cookie)
+    return { ok: true, status: 200, headers, json: async () => data }
+  }
+
+  beforeEach(() => {
+    rights = ['read', 'apihighlimits']
+    loginResult = { result: 'Success', lgusername: 'Example Bot' }
+    expireOnce = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        const params = new URL(url).searchParams
+        const form = new URLSearchParams(init.body ? String(init.body) : '')
+        if (form.get('action') === 'login') {
+          return respond({ login: loginResult }, ['commonswikiSession=logged; path=/; HttpOnly'])
+        }
+        if (form.get('action') === 'logout') return respond({})
+        if (params.get('meta') === 'tokens') {
+          return respond({ query: { tokens: { logintoken: 'LT+\\', csrftoken: 'CT+\\' } } }, [
+            'commonswikiSession=anon; path=/; HttpOnly',
+          ])
+        }
+        if (params.get('meta') === 'userinfo') {
+          return respond({ query: { userinfo: { name: 'Example Bot', rights } } })
+        }
+        if (expireOnce && params.get('assert') === 'user') {
+          expireOnce = false
+          return respond({
+            error: { code: 'assertuserfailed', info: 'You are no longer logged in.' },
+          })
+        }
+        return respond({ query: { logevents: [] } })
+      }),
+    )
+  })
+
+  afterEach(async () => {
+    await logout()
+  })
+
+  const lastStreamUrl = () => new URL(fetch.mock.calls.at(-1)[0])
+
+  it('logs in with a bot password and uses high limits', async () => {
+    const session = await login({ username: USERNAME, password: PASSWORD })
+    expect(session).toEqual({
+      wiki: 'commons.wikimedia.org',
+      username: 'Example Bot',
+      highLimits: true,
+    })
+
+    // The password goes in the POST body only, with the login token
+    const [loginUrl, loginInit] = fetch.mock.calls[1]
+    expect(loginInit.method).toBe('POST')
+    expect(loginUrl).not.toContain(PASSWORD)
+    expect(new URLSearchParams(String(loginInit.body)).get('lgtoken')).toBe('LT+\\')
+    expect(loginInit.headers.Cookie).toBe('commonswikiSession=anon')
+
+    await takeFromStream(streamRecentChanges())
+    const url = lastStreamUrl()
+    expect(url.searchParams.get('lelimit')).toBe('5000')
+    expect(url.searchParams.get('assert')).toBe('user')
+    expect(url.searchParams.has('origin')).toBe(false)
+    expect(fetch.mock.calls.at(-1)[1].headers.Cookie).toBe('commonswikiSession=logged')
+  })
+
+  it('keeps the 500 cap for an account without apihighlimits', async () => {
+    rights = ['read']
+    expect((await login({ username: USERNAME, password: PASSWORD })).highLimits).toBe(false)
+    await takeFromStream(streamRecentChanges({ limit: 1000 }))
+    expect(lastStreamUrl().searchParams.get('lelimit')).toBe('500')
+  })
+
+  it('throws on a failed login, without the password, and stays anonymous', async () => {
+    loginResult = { result: 'Failed', reason: 'Incorrect username or password entered.' }
+    const error = await login({ username: USERNAME, password: PASSWORD }).catch((e) => e)
+    expect(error.message).toMatch(/Login failed for Example Bot@test .*Incorrect username/)
+    expect(error.message).not.toContain(PASSWORD)
+    await takeFromStream(streamRecentChanges())
+    expect(lastStreamUrl().searchParams.get('origin')).toBe('*')
+    expect(lastStreamUrl().searchParams.get('lelimit')).toBe('500')
+  })
+
+  it('logs in again once when the session has expired', async () => {
+    await login({ username: USERNAME, password: PASSWORD })
+    expireOnce = true
+    await takeFromStream(streamRecentChanges())
+    const logins = fetch.mock.calls.filter(
+      ([, init]) => new URLSearchParams(String(init?.body ?? '')).get('action') === 'login',
+    )
+    expect(logins).toHaveLength(2)
+    expect(lastStreamUrl().searchParams.get('assert')).toBe('user')
+  })
+
+  it('is anonymous again after logout', async () => {
+    await login({ username: USERNAME, password: PASSWORD })
+    await logout()
+    await takeFromStream(streamRecentChanges())
+    expect(lastStreamUrl().searchParams.get('origin')).toBe('*')
+    expect(lastStreamUrl().searchParams.has('assert')).toBe(false)
+    expect(fetch.mock.calls.at(-1)[1].headers.Cookie).toBeUndefined()
+  })
+
+  it('needs a username and a password', async () => {
+    await expect(login({ username: USERNAME })).rejects.toThrow('needs a username and a password')
   })
 })

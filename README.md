@@ -5,7 +5,8 @@ Utilities for [Lingua Libre](https://lingualibre.org) audio recordings hosted on
 - parse a recording filename into Wikidata/Commons properties, and build a filename back from them,
 - fetch file info and Structured Data on Commons (SDC),
 - fetch Wikidata labels,
-- build a display-ready metadata object for a recording.
+- build a display-ready metadata object for a recording,
+- stream upload logs and the recordings of users and categories, anonymously or, in Node.js, logged in with a bot password for 5,000 items per request.
 
 Works in browsers and in Node.js 18+ (it uses the global `fetch`). No dependencies.
 
@@ -58,6 +59,8 @@ propertiesToFilename(
 | `flattenSDC(entity)` | A flat `{ Pxxx: value }` object from the entity's statements |
 | `fetchEntityLabel(qid, iso)` | `Promise<string>`: the Wikidata label, or the QID if there is none |
 | `enhanceRecordingMetadata(item, currentLanguageIso, languagesByQids)` | `Promise<{ title, speaker, recordist, audioUrl, timestamp, language: { qid, iso, autonym, ui } }>` for an item `{ title, timestamp }` |
+| `login({ username, password, wiki? })` | Node.js only. `Promise<{ wiki, username, highLimits }>`: logs in with a bot password; see [Server-side login](#server-side-login) |
+| `logout({ wiki? })` | `Promise<void>`: requests to the wiki are anonymous again |
 
 ### Filename warnings
 
@@ -146,15 +149,37 @@ const recent = await takeFromStream(
 - `categories`: an array, or names joined by `|`; `Category:`, spaces and underscores are optional. Categories are read in turn, and a file in several of them is yielded once.
 - Each category gives its files newest first, by the date they were added to it (for Lingua Libre, the upload date). `since` is optional, with no default: it stops at that date, for a 30 or 90 days delta. Without it, the whole category is read.
 - `user`, `timestamp`, `url` and `size` describe the file's latest version. Titles that do not match `LINGUALIBRE_FILENAME` are skipped, and `total` counts recordings.
-- A request reads up to 500 files of the category, the anonymous limit.
+- A request reads up to 500 files of the category, the anonymous limit, or 5,000 after `login()` with a bot account.
 
 ### Requests to Wikimedia
 
 The functions follow the [API etiquette](https://www.mediawiki.org/wiki/API:Etiquette):
 
 - Every request identifies the package in an `Api-User-Agent` header, as the [User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy) asks. In Node.js it also sets `User-Agent`; browsers do not let scripts set it.
-- Requests are anonymous (`origin=*`) and sent one at a time, never in parallel.
+- Requests are anonymous (`origin=*`) unless you `login()` (Node.js only), and sent one at a time, never in parallel.
 - On HTTP 429 or 503, a request waits as long as `Retry-After` says and retries up to 3 times.
+
+### Server-side login
+
+In Node.js, `login({ username, password, wiki })` logs in with a [bot password](https://www.mediawiki.org/wiki/Manual:Bot_passwords) (Special:BotPasswords). Later requests to that wiki send the session cookies, and `limit: 'max'` gives 5,000 items per request instead of 500 when the account has the `apihighlimits` right (the `bot` group; for a bot password, the "High-volume (bot) access" grant). Reads need no other grant.
+
+```js
+import { login, logout, streamCategoryRecordings, takeFromStream } from '@hugolpz/lingualibre'
+
+// Credentials come from the environment, never from code
+await login({ username: process.env.BOT_USERNAME, password: process.env.BOT_PASSWORD })
+// { wiki: 'commons.wikimedia.org', username: 'Example Bot', highLimits: true }
+const recordings = await takeFromStream(
+  streamCategoryRecordings({ categories: 'Lingua Libre pronunciation-fra', total: 'all' }),
+)
+await logout()
+```
+
+- `username` is `Account@BotPasswordName`; `wiki` defaults to `'commons'` and takes the same values as the stream options. One session per wiki.
+- Logged-in requests drop `origin=*` and add `assert=user`: if the session expires, the API fails instead of answering anonymously, and the request logs in again once.
+- The password stays in memory to log in again; it is sent only in the login request body, never in a URL or an error message.
+- `login()` throws in a browser: never ship credentials to one.
+- `logout({ wiki })` makes requests anonymous again.
 
 ## Develop
 
