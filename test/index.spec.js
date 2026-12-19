@@ -517,7 +517,7 @@ describe('Wikimedia API requests', () => {
     fetch.mockResolvedValue(okResponse({ entities: {} }))
     await fetchEntityLabel('Q150', 'fr')
     const { headers } = fetch.mock.calls[0][1]
-    expect(headers['Api-User-Agent']).toMatch(/^lingua-records /)
+    expect(headers['Api-User-Agent']).toMatch(/^lingualibre /)
   })
 
   it('encodes the file title in the SDC URL', () => {

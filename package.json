@@ -30,12 +30,12 @@
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/hugolpz/lingua-records.git"
+    "url": "git+https://github.com/hugolpz/lingualibre-data.git"
   },
   "bugs": {
-    "url": "https://github.com/hugolpz/lingua-records/issues"
+    "url": "https://github.com/hugolpz/lingualibre-data/issues"
   },
-  "homepage": "https://github.com/hugolpz/lingua-records#readme",
+  "homepage": "https://github.com/hugolpz/lingualibre-data#readme",
   "engines": {
     "node": ">=18"
   },

@@ -2,7 +2,7 @@
  * @file Utilities for Lingua Libre recordings on Wikimedia Commons: parse and build
  * recording filenames, read their structured data, and stream upload logs.
  *
- * Source: https://github.com/hugolpz/lingua-records/blob/main/src/index.js
+ * Source: https://github.com/hugolpz/lingualibre-data/blob/main/src/index.js
  * Extracted from lingualibre.org/src/js/lingualibre-data.js (2026.05.18).
  * See also: WikiTools/lingua-libre/front-end/src/utils/
  */
@@ -16,7 +16,7 @@ const WIKIDATA_API = 'https://www.wikidata.org/w/api.php'
 
 // Wikimedia asks every client to identify itself:
 // https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
-const USER_AGENT = 'lingua-records (https://github.com/hugolpz/lingua-records)'
+const USER_AGENT = 'lingualibre (https://github.com/hugolpz/lingualibre-data)'
 
 // Browsers do not let scripts set User-Agent, so Wikimedia also reads Api-User-Agent,
 // which its CORS rules allow. User-Agent is only set outside browsers: a browser that
@@ -302,7 +302,7 @@ async function fetchFileSDC(url) {
     const data = await fetchJson(url)
     return Object.values(data.entities)[0] ?? null
   } catch (error) {
-    console.error('lingua-records: could not fetch structured data:', error)
+    console.error('lingualibre: could not fetch structured data:', error)
     return null
   }
 }
@@ -390,7 +390,7 @@ async function fetchEntityLabel(qid, iso) {
     )
     return data.entities?.[qid]?.labels?.[iso]?.value ?? qid
   } catch (error) {
-    console.error(`lingua-records: could not fetch the label of ${qid}:`, error)
+    console.error(`lingualibre: could not fetch the label of ${qid}:`, error)
     return qid
   }
 }
