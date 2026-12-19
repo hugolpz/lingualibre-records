@@ -106,7 +106,7 @@ for await (const item of streamUserContributions({ total: 'all' })) {
 
 Shared options:
 
-- `limit = '500'`: items per API request, `'max'` or a positive integer. Anonymous requests get at most 500 items, so higher values become 500.
+- `limit = 'max'`: items per API request, `'max'` (the most the API allows) or a positive integer. Anonymous requests get at most 500 items, so higher values become 500.
 - `total = limit`: items in all, a positive integer or `'all'` for the whole log. Each request asks only for what is still needed. With several OAuth consumers, `total` caps the merged stream.
 - `type = 'uploads'`: a log type such as `'move'` or `'delete'`, or `'all'`.
 - `wiki = 'commons'`: `'commons'`, a `lang.project` name such as `'fr.wiktionary'` (`.org` is added), or a host name such as `'www.wikidata.org'`.

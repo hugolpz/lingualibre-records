@@ -472,7 +472,7 @@ async function enhanceRecordingMetadata(item, currentLanguageIso, languagesByQid
  * Options shared by the stream functions.
  *
  * @typedef {object} StreamOptions
- * @property {number|string} [limit='500'] Items per API request: a positive integer or
+ * @property {number|string} [limit='max'] Items per API request: a positive integer or
  *   `'max'`. Anonymous requests get at most 500, so higher values become 500.
  * @property {number|'all'} [total] Items in all: a positive integer, or `'all'` for the
  *   whole log. Defaults to `limit`, so a single request.
@@ -499,7 +499,7 @@ function wikiToApiUrl(wiki = 'commons') {
 }
 
 // Items per request: 'max', 20 or '20' → 500, 20, 20. Values above 500 become 500.
-function normalizeLimit(limit = '500') {
+function normalizeLimit(limit = 'max') {
   if (limit === 'max') return API_MAX_LIMIT
   const n = Number(limit)
   if (!Number.isInteger(n) || n < 1) {
@@ -546,7 +546,7 @@ function normalizeOAuthTags(oauths = LINGUALIBRE_OAUTHS) {
 async function* streamLogEvents({
   wiki = 'commons',
   type = 'uploads',
-  limit = '500',
+  limit = 'max',
   total,
   tag = null,
   user = null,
@@ -633,7 +633,7 @@ async function* mergeNewestFirst(streams, total = Infinity) {
  */
 function streamOAuthContributions({
   oauths = LINGUALIBRE_OAUTHS,
-  limit = '500',
+  limit = 'max',
   total,
   type = 'uploads',
   wiki = 'commons',
@@ -652,7 +652,7 @@ function streamOAuthContributions({
  */
 function streamUserContributions({
   user = 'yug',
-  limit = '500',
+  limit = 'max',
   total,
   type = 'uploads',
   wiki = 'commons',
@@ -666,7 +666,7 @@ function streamUserContributions({
  * @param {StreamOptions} [options]
  * @returns {AsyncGenerator<LogEvent>}
  */
-function streamRecentChanges({ limit = '500', total, type = 'uploads', wiki = 'commons' } = {}) {
+function streamRecentChanges({ limit = 'max', total, type = 'uploads', wiki = 'commons' } = {}) {
   return streamLogEvents({ wiki, type, limit, total })
 }
 
@@ -699,7 +699,7 @@ const LINGUALIBRE_FILENAME = /^File:LL-Q\d+.*\.(wav|ogg|webm)$/i
  *
  * @param {object} [options]
  * @param {string} [options.user='yug'] Username.
- * @param {number|string} [options.limit='500'] Files per API request: a positive integer
+ * @param {number|string} [options.limit='max'] Files per API request: a positive integer
  *   or `'max'`. Every request uses this size, as other files are skipped.
  * @param {number|'all'} [options.total] Recordings in all: a positive integer, or `'all'`.
  *   Defaults to `limit`. A user with many other files may need several requests.
@@ -709,7 +709,7 @@ const LINGUALIBRE_FILENAME = /^File:LL-Q\d+.*\.(wav|ogg|webm)$/i
  */
 async function* streamUserRecordings({
   user = 'yug',
-  limit = '500',
+  limit = 'max',
   total,
   wiki = 'commons',
 } = {}) {
@@ -803,7 +803,7 @@ function normalizeSince(since) {
  * @param {object} options
  * @param {string|string[]} options.categories Category names, with or without
  *   `Category:`, spaces or underscores: an array, or names joined by `|`.
- * @param {number|string} [options.limit='500'] Files per API request: a positive integer
+ * @param {number|string} [options.limit='max'] Files per API request: a positive integer
  *   or `'max'`. Every request uses this size, as other files are skipped.
  * @param {number|'all'} [options.total] Recordings in all: a positive integer, or `'all'`.
  *   Defaults to `limit`.
@@ -815,7 +815,7 @@ function normalizeSince(since) {
  */
 async function* streamCategoryRecordings({
   categories,
-  limit = '500',
+  limit = 'max',
   total,
   since,
   wiki = 'commons',
