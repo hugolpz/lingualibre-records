@@ -3,7 +3,7 @@
  * recording filenames, read their structured data, and stream upload logs.
  *
  * Source: https://github.com/hugolpz/lingualibre-records/blob/main/src/index.js
- * Extracted from lingualibre.org/src/js/lingualibre-records.js (2026.05.18).
+ * Extracted from lingualibre.org/src/js/lingualibre-data.js (2026.05.18).
  * See also: WikiTools/lingua-libre/front-end/src/utils/
  */
 
