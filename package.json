@@ -1,6 +1,6 @@
 {
   "name": "@hugolpz/lingualibre",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Parse, build and enrich Lingua Libre recording filenames and their structured data from Wikimedia Commons and Wikidata.",
   "type": "module",
   "main": "./src/index.js",
