@@ -9,6 +9,7 @@ import {
   streamUserContributions,
   streamRecentChanges,
   streamUserRecordings,
+  streamCategoryRecordings,
   LINGUALIBRE_FILENAME,
   takeFromStream,
 } from '../src/index.js'
@@ -745,5 +746,171 @@ describe('streamUserRecordings', () => {
     expect(LINGUALIBRE_FILENAME.test('File:LL-Q150 (fra)-Yug-bonjour.WAV')).toBe(true)
     expect(LINGUALIBRE_FILENAME.test('File:LL-Q150 (fra)-Yug-bonjour.mp3')).toBe(false)
     expect(LINGUALIBRE_FILENAME.test('File:LL-Lingua Libre logo.wav')).toBe(false)
+  })
+})
+
+describe('streamCategoryRecordings', () => {
+  // Fake categories, newest first. "bonjour" is in both; the PNG is not a recording.
+  const file = (pageid, title) => ({ pageid, title })
+  const members = {
+    'Category:Lingua Libre pronunciation-fra': [
+      file(50, 'File:LL-Q150 (fra)-Yug-merci.wav'),
+      file(40, 'File:LL-Q150 (fra)-Yug-logo.png'),
+      file(30, 'File:LL-Q150 (fra)-Yug-bonjour.wav'),
+      file(20, 'File:LL-Q150 (fra)-Penegal-chat.wav'),
+      file(10, 'File:LL-Q150 (fra)-Penegal-chien.wav'),
+    ],
+    'Category:Lingua Libre pronunciation by Yug': [
+      file(60, 'File:LL-Q1860 (eng)-Yug-hello.ogg'),
+      file(30, 'File:LL-Q150 (fra)-Yug-bonjour.wav'),
+    ],
+  }
+  const info = ({ pageid, title }) => ({
+    user: 'Yug',
+    timestamp: `2026-12-16T10:00:${pageid}Z`,
+    url: `https://upload.wikimedia.org/${encodeURIComponent(title)}?utm_source=commons.wikimedia.org&utm_campaign=imageinfo`,
+    size: pageid * 1000,
+  })
+
+  // The first response of each page of 2+ files lacks the last file's imageinfo, as the
+  // API does when a response gets too big: `iicontinue` and no `batchcomplete`.
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url) => {
+        const params = new URL(url).searchParams
+        const list = members[params.get('gcmtitle')] || []
+        const start = Number(params.get('gcmcontinue') || 0)
+        const size = Number(params.get('gcmlimit'))
+        const slice = list.slice(start, start + size)
+        const second = params.has('iicontinue')
+        const partial = !second && slice.length > 1
+        const pages = slice
+          .map((member, i) => {
+            const last = i === slice.length - 1
+            const withInfo = partial ? !last : second ? last : true
+            return { ns: 6, ...member, ...(withInfo ? { imageinfo: [info(member)] } : {}) }
+          })
+          .sort((a, b) => a.pageid - b.pageid) // the API orders pages by id, not by date
+        let next = null
+        if (partial) {
+          next = {
+            ...(start ? { gcmcontinue: String(start) } : {}),
+            iicontinue: 'x',
+            continue: 'gcmcontinue||',
+          }
+        } else if (start + size < list.length) {
+          next = { gcmcontinue: String(start + size), continue: 'gcmcontinue||' }
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...(partial ? {} : { batchcomplete: true }),
+            query: { pages },
+            ...(next ? { continue: next } : {}),
+          }),
+        }
+      }),
+    )
+  })
+
+  it('streams recordings with their file info, across pages and imageinfo continuations', async () => {
+    const items = await takeFromStream(
+      streamCategoryRecordings({
+        categories: 'Lingua Libre pronunciation-fra',
+        limit: 2,
+        total: 'all',
+      }),
+    )
+    expect(items.map((i) => i.title)).toEqual([
+      'File:LL-Q150 (fra)-Yug-merci.wav',
+      'File:LL-Q150 (fra)-Yug-bonjour.wav',
+      'File:LL-Q150 (fra)-Penegal-chat.wav',
+      'File:LL-Q150 (fra)-Penegal-chien.wav',
+    ])
+    expect(items[1]).toEqual({
+      title: 'File:LL-Q150 (fra)-Yug-bonjour.wav',
+      pageid: 30,
+      user: 'Yug',
+      timestamp: '2026-12-16T10:00:30Z',
+      url: 'https://upload.wikimedia.org/File%3ALL-Q150%20(fra)-Yug-bonjour.wav',
+      size: 30000,
+    })
+  })
+
+  it('reads several categories in turn and yields each file once', async () => {
+    const items = await takeFromStream(
+      streamCategoryRecordings({
+        categories: [
+          'Category:Lingua_Libre_pronunciation_by_Yug',
+          'Lingua Libre pronunciation-fra',
+        ],
+        total: 'all',
+      }),
+    )
+    expect(items.map((i) => i.pageid)).toEqual([60, 30, 50, 20, 10])
+    const titles = fetch.mock.calls.map(([url]) => new URL(url).searchParams.get('gcmtitle'))
+    expect([...new Set(titles)]).toEqual([
+      'Category:Lingua Libre pronunciation by Yug',
+      'Category:Lingua Libre pronunciation-fra',
+    ])
+  })
+
+  it('accepts categories joined by |', async () => {
+    const items = await takeFromStream(
+      streamCategoryRecordings({
+        categories: 'Lingua Libre pronunciation by Yug|Lingua Libre pronunciation-fra',
+        total: 'all',
+      }),
+    )
+    expect(items).toHaveLength(5)
+  })
+
+  it('counts `total` in recordings and stops requesting', async () => {
+    const items = await takeFromStream(
+      streamCategoryRecordings({
+        categories: 'Lingua Libre pronunciation-fra',
+        limit: 2,
+        total: 1,
+      }),
+    )
+    expect(items.map((i) => i.pageid)).toEqual([50])
+    // The first page, completed by its imageinfo continuation, is enough
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks for files newest first, with their latest version info', async () => {
+    await takeFromStream(streamCategoryRecordings({ categories: 'Lingua Libre pronunciation-fra' }))
+    const params = new URL(fetch.mock.calls[0][0]).searchParams
+    expect(params.get('generator')).toBe('categorymembers')
+    expect(params.get('gcmtype')).toBe('file')
+    expect(params.get('gcmsort')).toBe('timestamp')
+    expect(params.get('gcmdir')).toBe('older')
+    expect(params.get('gcmlimit')).toBe('500')
+    expect(params.get('gcmend')).toBeNull() // no `since`: the whole category
+    expect(params.get('prop')).toBe('imageinfo')
+    expect(params.get('iiprop')).toBe('user|timestamp|url|size')
+  })
+
+  it('stops at `since`, the date files were added to the category', async () => {
+    await takeFromStream(
+      streamCategoryRecordings({
+        categories: 'Lingua Libre pronunciation-fra',
+        since: '2026-09-20',
+      }),
+    )
+    expect(new URL(fetch.mock.calls[0][0]).searchParams.get('gcmend')).toBe('2026-09-20T00:00:00Z')
+  })
+
+  it('rejects a missing category or an invalid date before any request', async () => {
+    await expect(takeFromStream(streamCategoryRecordings())).rejects.toThrow(/category/i)
+    await expect(
+      takeFromStream(streamCategoryRecordings({ categories: ' Category: ' })),
+    ).rejects.toThrow(/category/i)
+    await expect(
+      takeFromStream(streamCategoryRecordings({ categories: 'X', since: 'last month' })),
+    ).rejects.toThrow(/since/)
+    expect(fetch).not.toHaveBeenCalled()
   })
 })

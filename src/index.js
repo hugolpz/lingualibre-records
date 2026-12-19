@@ -743,6 +743,140 @@ async function* streamUserRecordings({
   }
 }
 
+/* *************************************************************** */
+/* 9. Stream the recordings of categories, newest first *********** */
+// Uses generator=categorymembers with prop=imageinfo: current file names and file info.
+// https://www.mediawiki.org/wiki/API:Categorymembers
+// https://www.mediawiki.org/wiki/API:Imageinfo
+
+/**
+ * A file, as `streamCategoryRecordings` yields it.
+ *
+ * @typedef {object} CategoryRecording
+ * @property {string} title Current file title, such as `File:LL-Q150 (fra)-Yug-bonjour.wav`.
+ * @property {number} pageid Commons page id.
+ * @property {string|null} user Uploader of the file's latest version.
+ * @property {string|null} timestamp ISO 8601 date of the latest version.
+ * @property {string|null} url URL of the file on upload.wikimedia.org, without tracking
+ *   parameters.
+ * @property {number|null} size File size in bytes.
+ */
+
+// 'Lingua_Libre_pronunciation-fra' → 'Category:Lingua Libre pronunciation-fra'
+function normalizeCategory(name) {
+  const bare = normalizeName(name)
+    .replace(/^Category ?:/i, '')
+    .trim()
+  if (!bare) throw new Error(`Invalid category "${name}"`)
+  return `Category:${bare}`
+}
+
+// Commons adds tracking parameters to file URLs: '….wav?utm_source=commons…' → '….wav'
+function stripTrackingParams(url) {
+  if (!url) return null
+  const clean = new URL(url)
+  for (const key of [...clean.searchParams.keys()]) {
+    if (key.startsWith('utm_')) clean.searchParams.delete(key)
+  }
+  return clean.href
+}
+
+// '2026-09-20' → '2026-09-20T00:00:00Z'
+function normalizeSince(since) {
+  const date = new Date(since)
+  if (since === '' || Number.isNaN(date.getTime())) {
+    throw new Error(`Invalid since "${since}": use a date such as "2026-09-20"`)
+  }
+  return date.toISOString().replace(/\.\d{3}Z$/, 'Z')
+}
+
+/**
+ * Streams the Lingua Libre recordings of one or more categories, with their file info.
+ * Each category gives its files newest first, by the date they were added to it (for
+ * Lingua Libre, the upload date). Categories are read in turn, and a file in several of
+ * them is yielded once. Titles that do not match `LINGUALIBRE_FILENAME` are skipped.
+ *
+ * A response can lack the file info of some pages: the API then sends `iicontinue`, and
+ * the pages are yielded once their info is complete (`batchcomplete`). Within a page of
+ * results, files come by decreasing page id.
+ *
+ * @param {object} options
+ * @param {string|string[]} options.categories Category names, with or without
+ *   `Category:`, spaces or underscores: an array, or names joined by `|`.
+ * @param {number|string} [options.limit='500'] Files per API request: a positive integer
+ *   or `'max'`. Every request uses this size, as other files are skipped.
+ * @param {number|'all'} [options.total] Recordings in all: a positive integer, or `'all'`.
+ *   Defaults to `limit`.
+ * @param {string|Date} [options.since] Optional, no default: only files added to the
+ *   category since this date, such as `'2026-09-20'`. Without it, the whole category.
+ * @param {string} [options.wiki='commons'] As in `StreamOptions`.
+ * @returns {AsyncGenerator<CategoryRecording>}
+ * @throws {Error} On an invalid option, an HTTP error or an API error.
+ */
+async function* streamCategoryRecordings({
+  categories,
+  limit = '500',
+  total,
+  since,
+  wiki = 'commons',
+} = {}) {
+  const names = Array.isArray(categories) ? categories : String(categories ?? '').split('|')
+  const titles = names.map(normalizeCategory)
+  if (!titles.length) throw new Error('No category given')
+  const pageSize = normalizeLimit(limit)
+  let remaining = normalizeTotal(total, pageSize)
+  const params = {
+    action: 'query',
+    generator: 'categorymembers',
+    gcmtype: 'file',
+    gcmsort: 'timestamp',
+    gcmdir: 'older',
+    // Not reduced to what is left: some files may not be recordings
+    gcmlimit: String(pageSize),
+    prop: 'imageinfo',
+    iiprop: 'user|timestamp|url|size',
+    formatversion: '2',
+  }
+  if (since !== undefined && since !== null) params.gcmend = normalizeSince(since)
+
+  const endpoint = wikiToApiUrl(wiki)
+  const seen = new Set()
+  for (const gcmtitle of titles) {
+    // The API returns `continue` while there is more: it is sent back unchanged.
+    let next = {}
+    let batch = new Map()
+    while (next && remaining > 0) {
+      const data = await fetchJson(apiUrl(endpoint, { ...params, gcmtitle, ...next }))
+      for (const page of data.query?.pages || []) {
+        const known = batch.get(page.pageid)
+        if (!known) batch.set(page.pageid, page)
+        else if (page.imageinfo && !known.imageinfo) known.imageinfo = page.imageinfo
+      }
+      next = data.continue || null
+      if (!data.batchcomplete && next) continue
+
+      const pages = [...batch.values()].sort((a, b) => b.pageid - a.pageid)
+      batch = new Map()
+      for (const page of pages) {
+        if (remaining <= 0) break
+        if (!LINGUALIBRE_FILENAME.test(page.title) || seen.has(page.title)) continue
+        seen.add(page.title)
+        remaining--
+        const info = page.imageinfo?.[0] || {}
+        yield {
+          title: page.title,
+          pageid: page.pageid,
+          user: info.user ?? null,
+          timestamp: info.timestamp ?? null,
+          url: stripTrackingParams(info.url),
+          size: info.size ?? null,
+        }
+      }
+    }
+    if (remaining <= 0) break
+  }
+}
+
 /**
  * Collects a stream's items into an array, then stops the stream.
  *
@@ -777,5 +911,6 @@ export {
   streamRecentChanges,
   LINGUALIBRE_FILENAME,
   streamUserRecordings,
+  streamCategoryRecordings,
   takeFromStream,
 }

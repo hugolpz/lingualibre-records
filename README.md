@@ -126,6 +126,28 @@ const recordings = await takeFromStream(streamUserRecordings({ user: 'Yug', tota
 - A file belongs to whoever uploaded its latest version: if another user uploads a new version of a recording, it moves to that user.
 - Unlike the user's upload log (`streamUserContributions`), this gives current names and skips deleted files. Unlike the user's contributions (`list=usercontribs`), it does not count the redirects left by renaming someone else's files.
 
+### Recordings of categories
+
+`streamCategoryRecordings({ categories, limit, total, since, wiki })` streams the Lingua Libre recordings of one or more categories with their file info (`generator=categorymembers` with `prop=imageinfo`). It suits language or recordist categories, such as `Lingua Libre pronunciation-fra` or `Lingua Libre pronunciation by Yug`.
+
+```js
+import { streamCategoryRecordings, takeFromStream } from '@hugolpz/lingua-records'
+
+const recordings = await takeFromStream(
+  streamCategoryRecordings({ categories: 'Lingua Libre pronunciation-fra', total: 'all' }),
+)
+const recent = await takeFromStream(
+  streamCategoryRecordings({ categories: 'Lingua Libre pronunciation-fra', since: '2026-09-20', total: 'all' }),
+)
+// [{ title: 'File:LL-Q150 (fra)-Yug-bonjour.wav', pageid: 123, user: 'Yug', timestamp: '2026-…',
+//    url: 'https://upload.wikimedia.org/…', size: 45678 }, …]
+```
+
+- `categories`: an array, or names joined by `|`; `Category:`, spaces and underscores are optional. Categories are read in turn, and a file in several of them is yielded once.
+- Each category gives its files newest first, by the date they were added to it (for Lingua Libre, the upload date). `since` is optional, with no default: it stops at that date, for a 30 or 90 days delta. Without it, the whole category is read.
+- `user`, `timestamp`, `url` and `size` describe the file's latest version. Titles that do not match `LINGUALIBRE_FILENAME` are skipped, and `total` counts recordings.
+- A request reads up to 500 files of the category, the anonymous limit.
+
 ### Requests to Wikimedia
 
 The functions follow the [API etiquette](https://www.mediawiki.org/wiki/API:Etiquette):
