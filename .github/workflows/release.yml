@@ -1,0 +1,33 @@
+# Stages a new version on npm when a version tag (v1.2.3) is pushed.
+# No npm token: npm trusted publishing (OIDC) for hugolpz/lingualibre-records,
+# workflow release.yml. The staged version goes live once approved with 2FA on
+# npmjs.com. See readme-publish.md.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # draft GitHub Release
+  id-token: write # npm trusted publishing
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing and `npm stage` need a recent npm (stage: >= 11.15.0)
+      - run: npm install -g npm@12
+      - name: Check that the tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm test
+      - run: npm stage publish
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes --draft
+        env:
+          GH_TOKEN: ${{ github.token }}

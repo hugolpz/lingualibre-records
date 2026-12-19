@@ -21,43 +21,17 @@ git push --follow-tags
 
 npm requires 2FA to publish. On Linux, register the passkey with your phone ("Use a phone or tablet" QR code in Chrome) or a password manager. A new version can take a few minutes to appear.
 
-## Automated release (to set up)
+## Automated release
 
-Uses npm trusted publishing (no secret to store) in **stage** mode: CI uploads to a staging area, you approve with 2FA.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) uses npm trusted publishing (OIDC, no token to store) in **stage** mode: on a version tag, CI tests the package and uploads it to a staging area; it goes live when you approve it with 2FA.
 
-1. npmjs.com → package → Settings → Trusted Publisher → GitHub Actions: user `hugolpz`, repo `lingualibre-records`, workflow `release.yml`, allowed action `npm stage publish`. Not set up yet: do it just before the first automated release, as a connection expires if unused for 2 days after creation.
-2. Add `.github/workflows/release.yml`:
-
-```yaml
-name: Release
-on:
-  push:
-    tags: ['v*']
-permissions:
-  contents: write   # GitHub Release
-  id-token: write   # npm trusted publishing
-jobs:
-  publish:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@latest   # stage publish needs npm >= 11.15.0
-      - run: npm ci
-      - run: npm test
-      - run: npm stage publish
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes --draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-```
-
-3. Once it works: npmjs.com → package → Settings → Publishing access → disallow tokens.
+Trusted Publisher on npmjs.com → package → Settings: GitHub Actions, repo `hugolpz/lingualibre-records`, workflow `release.yml`, permissions `npm publish`, `npm stage publish`, `npm dist-tag`. Added 2026-12-19, "Pending validation" until the first run. A connection expires if unused for 2 days after creation: if the first release comes later, delete and re-create it just before.
 
 Release steps:
 
-1. `npm version minor && git push --follow-tags`
-2. npmjs.com → package → Staged Packages → Approve (2FA). The version is now live.
-3. GitHub → Releases → publish the draft.
+1. `npm version minor && git push --follow-tags` (the workflow checks that the tag matches `package.json`).
+2. GitHub → Actions → Release: wait for the run to pass.
+3. npmjs.com → package → Staged Packages → Approve (2FA), or `npm stage list` then `npm stage approve <stage-id>`. The version is now live.
+4. GitHub → Releases → publish the draft.
+
+Once it works: npmjs.com → package → Settings → Publishing access → disallow tokens.
