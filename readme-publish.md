@@ -2,7 +2,7 @@
 
 - npm: https://www.npmjs.com/package/@hugolpz/lingualibre
 - GitHub: https://github.com/hugolpz/lingualibre-records
-- Released: `0.4.0` (by hand).
+- Released: `0.5.0` (2026-12-19, release workflow: staged, approved with 2FA). `0.4.0` was published by hand.
 
 ## Versions
 
@@ -25,7 +25,7 @@ npm requires 2FA to publish. On Linux, register the passkey with your phone ("Us
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) uses npm trusted publishing (OIDC, no token to store) in **stage** mode: on a version tag, CI tests the package and uploads it to a staging area; it goes live when you approve it with 2FA.
 
-Trusted Publisher on npmjs.com → package → Settings: GitHub Actions, repo `hugolpz/lingualibre-records`, workflow `release.yml`, permissions `npm publish`, `npm stage publish`, `npm dist-tag`. Added 2026-12-19, "Pending validation" until the first run. A connection expires if unused for 2 days after creation: if the first release comes later, delete and re-create it just before.
+Trusted Publisher on npmjs.com → package → Settings: GitHub Actions, repo `hugolpz/lingualibre-records`, workflow `release.yml`, permissions `npm publish`, `npm stage publish`, `npm dist-tag`. Added 2026-12-19, validated by the first run (`v0.5.0`). A connection expires if unused for 2 days after creation: if the first release comes later, delete and re-create it just before.
 
 Release steps:
 
