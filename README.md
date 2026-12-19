@@ -1,4 +1,6 @@
-# @hugolpz/lingua-records
+# @hugolpz/lingualibre
+
+Formerly published as [`@hugolpz/lingua-records`](https://www.npmjs.com/package/@hugolpz/lingua-records) (0.1.0 to 0.3.0): same code, renamed from 0.4.0.
 
 Utilities for [Lingua Libre](https://lingualibre.org) audio recordings hosted on Wikimedia Commons:
 
@@ -12,13 +14,13 @@ Works in browsers and in Node.js 18+ (it uses the global `fetch`). No dependenci
 ## Install
 
 ```bash
-npm install @hugolpz/lingua-records
+npm install @hugolpz/lingualibre
 ```
 
 ## Usage
 
 ```js
-import { filenameToProperties, propertiesToFilename } from '@hugolpz/lingua-records'
+import { filenameToProperties, propertiesToFilename } from '@hugolpz/lingualibre'
 
 filenameToProperties('File:LL-Q12473479 (tes)-Hariati (Heni say)-buyut.wav', 'Heni say')
 // {
@@ -80,7 +82,7 @@ import {
   streamOAuthContributions,
   streamUserContributions,
   takeFromStream,
-} from '@hugolpz/lingua-records'
+} from '@hugolpz/lingualibre'
 
 // The 500 newest uploads made through Lingua Libre (one request per OAuth consumer)
 for await (const item of streamOAuthContributions()) {
@@ -116,7 +118,7 @@ Shared options:
 `streamUserRecordings({ user, limit, total, wiki })` streams a user's Lingua Libre recordings, newest first, under their current names. It needs no category and no OAuth consumer id: it reads every file the user uploaded (`list=allimages`) and keeps the titles that match `LINGUALIBRE_FILENAME` (`File:LL-Q…` ending in `.wav`, `.ogg` or `.webm`). Deleted files are left out.
 
 ```js
-import { streamUserRecordings, takeFromStream } from '@hugolpz/lingua-records'
+import { streamUserRecordings, takeFromStream } from '@hugolpz/lingualibre'
 
 const recordings = await takeFromStream(streamUserRecordings({ user: 'Yug', total: 'all' }))
 // [{ title: 'File:LL-Q150 (fra)-Yug-bonjour.wav', user: 'Yug', timestamp: '2026-…' }, …]
@@ -131,7 +133,7 @@ const recordings = await takeFromStream(streamUserRecordings({ user: 'Yug', tota
 `streamCategoryRecordings({ categories, limit, total, since, wiki })` streams the Lingua Libre recordings of one or more categories with their file info (`generator=categorymembers` with `prop=imageinfo`). It suits language or recordist categories, such as `Lingua Libre pronunciation-fra` or `Lingua Libre pronunciation by Yug`.
 
 ```js
-import { streamCategoryRecordings, takeFromStream } from '@hugolpz/lingua-records'
+import { streamCategoryRecordings, takeFromStream } from '@hugolpz/lingualibre'
 
 const recordings = await takeFromStream(
   streamCategoryRecordings({ categories: 'Lingua Libre pronunciation-fra', total: 'all' }),
